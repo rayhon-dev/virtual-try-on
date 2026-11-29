@@ -8,7 +8,7 @@ import { generateAvatar, loadGeminiApiKey } from '../core/avatarGen.js';
 import { checkPhoto } from '../core/photoCheck.js';
 import { validateGeminiOutput } from '../core/geminiValidate.js';
 import { loadBody as loadStoredBody, saveBody, MEASUREMENT_FIELDS, getFieldLabel, validateMeasurements, DEFAULT_MEASUREMENTS, GENDERS } from '../core/storage.js';
-import { recommendSize, evaluateSize, getSizeNames } from '../core/fitEngine.js';
+import { recommendSize, evaluateSize, getSizeNames, violationOf } from '../core/fitEngine.js';
 import { loadFitRules } from '../core/data.js';
 import { isEstimated } from '../ui/catalogPanel.js';
 import { cleanGarmentImage } from '../core/garmentImage.js';
@@ -252,7 +252,10 @@ function getFitVerdictAndRecommendation(size, garment, evalRes, rec, pref) {
 
   if (!recFits) {
     // No size in this garment fits the body well
-    const worst = tooTightZones[0] || tooLooseZones[0] || tightZones[0] || looseZones[0] || chest || zones[0];
+    // Name the zone that is furthest outside its target range (not just the first one in the list):
+    // a jacket that was only 1 cm short at the chest but 7 cm short at the waist said "chest".
+    const furthest = (list) => list.reduce((a, z) => (a && violationOf(a) >= violationOf(z) ? a : z), null);
+    const worst = furthest(tooTightZones) || furthest(tooLooseZones) || furthest(tightZones) || furthest(looseZones) || chest || zones[0];
     const easeStr = fmtEase(worst);
     // "Even <largest size>" / "Even <smallest size>": name the extreme size, not the selected one.
     const sizeNames = Object.keys(garment?.sizes || {});
@@ -484,11 +487,8 @@ async function init() {
     ...catalogGarments.filter(g => !customMap.has(g.id))
   ];
 
-  const userGender = loadBody()?.gender || 'female';
-  // Only garments that have image AND anchors and match gender (or unisex)
-  state.garments = state.allGarments.filter(g =>
-    !g.hidden && g.image && g.anchors && (!g.gender || g.gender === 'unisex' || g.gender === userGender)
-  );
+  // Only garments that have image AND anchors (women's and men's both stay visible)
+  state.garments = state.allGarments.filter(g => !g.hidden && g.image && g.anchors);
   renderCatalog();
 
   // If ?garment=<id> is in URL, select that garment after load
@@ -733,6 +733,7 @@ function setupEventListeners() {
   if (readyInput) readyInput.addEventListener('change', handleUploadReadyAvatar);
 
   // Load test avatar button (dev)
+  renderDemoModels();
   const loadTestBtn = document.getElementById('load-test-avatar-btn');
   if (loadTestBtn) loadTestBtn.addEventListener('click', handleLoadTestAvatar);
 
@@ -1373,6 +1374,7 @@ function handleSaveMeasurements() {
   if (crossCheckWarning) {
     showMessage(`⚠️ ${crossCheckWarning}`, false);
   }
+  refreshWornForCurrentBody();
   renderStage();
 }
 
@@ -1867,6 +1869,77 @@ async function handleUploadReadyAvatar() {
   }
 }
 
+// Demo models (data/demoAvatars.json): ready-made standard-pose avatars, so a visitor of the
+// published site can try garments without a photo or an API key. Measurements are then estimated
+// from the photo (with the model's height) and shown for confirmation, like an uploaded photo.
+// Re-pick the size of the worn garment for the CURRENT body (after the avatar or the measurements
+// changed). Without this the rack kept showing the size that was best for the previous avatar.
+function refreshWornForCurrentBody() {
+  const body = loadBody();
+  if (!state.wornItems.length || !body?.measurements || !state.fitRules) return;
+  for (const w of state.wornItems) {
+    try {
+      const rec = recommendSize(body.measurements, w.garment, w.preference || w.garment.designFit || 'regular', state.fitRules);
+      if (rec?.bestSize) w.size = rec.bestSize;
+    } catch (_) {}
+  }
+  renderCatalog();
+  updateWornItemsUI();
+  updateFitResultUI();
+}
+
+async function renderDemoModels() {
+  const list = document.getElementById('demo-models-list');
+  if (!list) return;
+  let avatars = [];
+  try { avatars = (await (await fetch('data/demoAvatars.json')).json()).avatars || []; } catch (_) {}
+  if (!avatars.length) { list.closest('.demo-models')?.setAttribute('hidden', ''); return; }
+  list.innerHTML = '';
+  for (const a of avatars) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'demo-model-btn';
+    b.innerHTML = `<img src="${a.image}" alt="${a.label} demo model" loading="lazy"><span>${a.label}</span>`;
+    b.addEventListener('click', () => handleLoadDemoModel(a, list));
+    list.appendChild(b);
+  }
+}
+
+async function handleLoadDemoModel(a, list) {
+  const buttons = [...list.querySelectorAll('button')];
+  buttons.forEach((x) => { x.disabled = true; });
+  try {
+    showFlowState('working');
+    setWorkingText('Loading demo model…');
+    const blob = await (await fetch(a.image)).blob();
+    const dataUrl = await blobToDataUrl(blob);
+    state.estimateHeight = a.h;
+    const genderSelect = document.getElementById('gender-select');
+    if (genderSelect) { genderSelect.value = a.gender; genderSelect.dataset.touched = '1'; }
+    await processAndStoreAvatar(dataUrl, a.h);
+    const m = a.measurements;
+    const complete = m && ['height', 'chest', 'waist', 'hip', 'shoulder', 'armLength', 'torsoLength'].every((k) => m[k] > 0);
+    if (complete) {
+      // Fixed, photo-estimated measurements of this demo model: save them as the body right away,
+      // so the size advice always belongs to the avatar on screen (no form, no stale values).
+      saveBody({ gender: a.gender, measurements: { ...m } });
+      state.estimateFromPhoto = false;
+      state.estimateHeight = null;
+      showFlowState('ready');
+      refreshWornForCurrentBody();
+      renderStage();
+    } else {
+      state.estimateFromPhoto = true;
+      showFlowState('measurements');
+    }
+  } catch (err) {
+    showFlowState('upload');
+    handleAvatarError(err);
+  } finally {
+    buttons.forEach((x) => { x.disabled = false; });
+  }
+}
+
 // Handler for loading the local test avatar (assets/avatars2d/test-avatar.png)
 async function handleLoadTestAvatar() {
   const testBtn = document.getElementById('load-test-avatar-btn');
@@ -1954,9 +2027,9 @@ function renderCatalog() {
   grid.innerHTML = '';
 
   const userGender = loadBody()?.gender || 'female';
-  // Filter by image, anchors, and gender
+  // Every garment with an image and anchors is shown; women's and men's are separate sections below.
   const allAvailable = (state.allGarments.length ? state.allGarments : state.garments).filter(g =>
-    !g.hidden && g.image && g.anchors && (!g.gender || g.gender === 'unisex' || g.gender === userGender)
+    !g.hidden && g.image && g.anchors
   );
 
   // Keep bottoms tab hidden if it exists (Phase 10)
@@ -1971,7 +2044,27 @@ function renderCatalog() {
     return;
   }
 
-  displayItems.forEach(item => {
+  // Sections: the user's own gender first. Unisex garments go with the women's section label "Unisex".
+  const sectionOf = (g) => (g.gender === 'male' ? 'male' : (g.gender === 'unisex' ? 'unisex' : 'female'));
+  const sectionTitles = { female: "Women's", male: "Men's", unisex: 'Unisex' };
+  const order = userGender === 'male' ? ['male', 'female', 'unisex'] : ['female', 'male', 'unisex'];
+  const entries = [];
+  for (const sec of order) {
+    const items = displayItems.filter((g) => sectionOf(g) === sec);
+    if (!items.length) continue;
+    entries.push({ heading: sectionTitles[sec] });
+    items.forEach((g) => entries.push({ item: g }));
+  }
+
+  entries.forEach(entry => {
+    if (entry.heading) {
+      const h = document.createElement('h4');
+      h.className = 'catalog-section-title';
+      h.textContent = entry.heading;
+      grid.appendChild(h);
+      return;
+    }
+    const item = entry.item;
     const isWorn = Boolean(state.wornItems.find(w => w.garment.id === item.id));
     const card = document.createElement('div');
     card.className = `catalog-card ${isWorn ? 'is-active' : ''}`;
@@ -2583,6 +2676,7 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
   const warpTemplatePoint = (u, v) => {
     let uRot = u;
     let vRot = v;
+    let sleeveW = 0, sleeveT = 0; // sleeve weight (0 torso .. 1 sleeve) and progress along the arm (0 shoulder .. 1 cuff)
 
     if (u <= Mref.x) {
       // Viewer's left sleeve / torso side
@@ -2612,6 +2706,7 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
         // constant along added length (prevents cuff flaring like a bell when lengthened).
         const dAlong = du * armVecL.dx + dv * armVecL.dy;
         const dAcross = -du * armVecL.dy + dv * armVecL.dx;
+        sleeveW = wVal; sleeveT = Math.max(0, Math.min(1, dAlong / armLenRefL_full));
         const sLen = 1.0 + wVal * (scaleSleeveLenL - 1.0);
         const dAlongScaled = dAlong * sLen;
 
@@ -2656,6 +2751,7 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
         // constant along added length (prevents cuff flaring like a bell when lengthened).
         const dAlong = du * armVecR.dx + dv * armVecR.dy;
         const dAcross = -du * armVecR.dy + dv * armVecR.dx;
+        sleeveW = wVal; sleeveT = Math.max(0, Math.min(1, dAlong / armLenRefR_full));
         const sLen = 1.0 + wVal * (scaleSleeveLenR - 1.0);
         const dAlongScaled = dAlong * sLen;
 
@@ -2675,7 +2771,12 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
     }
 
     // Size switching around center line:
-    const duMid = (uRot - Mref.x) * widthFactor;
+    // A bigger/smaller size widens the torso, and the shoulder with it, but the ARM stays where it is:
+    // the cuff must land on the user's wrist. So the size factor fades out along the sleeve (full at the
+    // shoulder, none at the cuff). Browser check: applying it to the whole sleeve pushed the cuffs of
+    // larger sizes away from the arms (bell-shaped sleeves on an oversized jacket).
+    const widthFactorHere = 1 + (widthFactor - 1) * (1 - sleeveW * sleeveT);
+    const duMid = (uRot - Mref.x) * widthFactorHere;
     const dvRaw = vRot - Mref.y;
     // Above shoulders (collar): no clamping or length stretching; below shoulders: lengthFactor
     const dvMid = dvRaw > 0 ? dvRaw * lengthFactor : dvRaw;
@@ -3743,34 +3844,39 @@ function removeTeeLeftovers(garmentCanvas, midX, pxPerCm) {
   g.putImageData(img, 0, 0);
 }
 
-function fillGarmentHoles(garmentCanvas, maxFrac = 0.03, protectCentre = null) {
+function fillGarmentHoles(garmentCanvas, maxFrac = 0.03, protectCentre = null, enclosedOnly = false) {
   const w = garmentCanvas.width, h = garmentCanvas.height;
   const g = garmentCanvas.getContext('2d');
   const img = g.getImageData(0, 0, w, h);
   const d = img.data;
   const N = w * h;
-  // 1) Close NARROW slits too (e.g. between sleeve and body, open at the bottom so not "enclosed"):
-  //    binary closing with radius ~7 px; new pixels become garment and get coloured below.
-  const R = 12; // 7 px left 10-20 px gaps between cardigan sleeve and body (browser check)
-  const bin = new Uint8Array(N);
-  for (let p = 0; p < N; p++) bin[p] = d[p * 4 + 3] > 40 ? 1 : 0;
-  const pass = (src, horiz, isMax) => {
-    const out = new Uint8Array(N);
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      let v = isMax ? 0 : 1;
-      for (let k = -R; k <= R; k++) {
-        const xx = horiz ? x + k : x, yy = horiz ? y : y + k;
-        const val = (xx < 0 || yy < 0 || xx >= w || yy >= h) ? 0 : src[yy * w + xx];
-        if (isMax ? val : !val) { v = isMax ? 1 : 0; break; }
-      }
-      out[y * w + x] = v;
-    }
-    return out;
-  };
-  const closed = pass(pass(pass(pass(bin, true, true), false, true), true, false), false, false);
-  const slitPixels = [];
   const inCentre = (p) => protectCentre && Math.abs((p % w) - protectCentre.x) < protectCentre.halfWidth;
-  for (let p = 0; p < N; p++) if (closed[p] && !bin[p] && !inCentre(p)) { slitPixels.push(p); d[p * 4 + 3] = 1; }
+
+  let pass = null;
+  let closed = null;
+  const slitPixels = [];
+  if (!enclosedOnly) {
+    // 1) Close NARROW slits too (e.g. between sleeve and body, open at the bottom so not "enclosed"):
+    //    binary closing with radius ~7 px; new pixels become garment and get coloured below.
+    const R = 12; // 7 px left 10-20 px gaps between cardigan sleeve and body (browser check)
+    const bin = new Uint8Array(N);
+    for (let p = 0; p < N; p++) bin[p] = d[p * 4 + 3] > 40 ? 1 : 0;
+    pass = (src, horiz, isMax) => {
+      const out = new Uint8Array(N);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        let v = isMax ? 0 : 1;
+        for (let k = -R; k <= R; k++) {
+          const xx = horiz ? x + k : x, yy = horiz ? y : y + k;
+          const val = (xx < 0 || yy < 0 || xx >= w || yy >= h) ? 0 : src[yy * w + xx];
+          if (isMax ? val : !val) { v = isMax ? 1 : 0; break; }
+        }
+        out[y * w + x] = v;
+      }
+      return out;
+    };
+    closed = pass(pass(pass(pass(bin, true, true), false, true), true, false), false, false);
+    for (let p = 0; p < N; p++) if (closed[p] && !bin[p] && !inCentre(p)) { slitPixels.push(p); d[p * 4 + 3] = 1; }
+  }
 
   const solid = (p) => d[p * 4 + 3] > 40;
   let garmentArea = 0;
@@ -3798,13 +3904,15 @@ function fillGarmentHoles(garmentCanvas, maxFrac = 0.03, protectCentre = null) {
     const onCentre = protectCentre && Math.abs(cx - protectCentre.x) < protectCentre.halfWidth;
     if (!touchesBorder && !onCentre && comp.length < garmentArea * maxFrac) holePixels.push(...comp);
   }
-  for (const p of slitPixels) { d[p * 4 + 3] = 0; holePixels.push(p); }
-  // Browser check: the remaining "ghost" shapes were SEMI-transparent garment pixels (alpha 40-250,
-  // feathered edges of the removed T-shirt) inside the garment. Inside the closed silhouette the
-  // garment must be fully opaque; the outer outline is softened later by applyTemplateEdgeSoftening.
-  // Erode the closed mask (by R px) so the true outer edge keeps its anti-aliasing.
-  const inner = pass(pass(closed, true, false), false, false);
-  for (let p = 0; p < N; p++) if (inner[p] && d[p * 4 + 3] > 40 && !inCentre(p)) d[p * 4 + 3] = 255;
+  if (!enclosedOnly) {
+    for (const p of slitPixels) { d[p * 4 + 3] = 0; holePixels.push(p); }
+    // Browser check: the remaining "ghost" shapes were SEMI-transparent garment pixels (alpha 40-250,
+    // feathered edges of the removed T-shirt) inside the garment. Inside the closed silhouette the
+    // garment must be fully opaque; the outer outline is softened later by applyTemplateEdgeSoftening.
+    // Erode the closed mask (by R px) so the true outer edge keeps its anti-aliasing.
+    const inner = pass(pass(closed, true, false), false, false);
+    for (let p = 0; p < N; p++) if (inner[p] && d[p * 4 + 3] > 40 && !inCentre(p)) d[p * 4 + 3] = 255;
+  }
   if (!holePixels.length) { g.putImageData(img, 0, 0); return; }
   // grow colour inward: repeat passes, each filling hole pixels that have a solid neighbour
   let pending = holePixels;
@@ -3922,6 +4030,23 @@ function cleanTeeAroundGarment(ctx, garmentCanvas, warpData, avatar, mapPoint, c
   // ...and only where the garment does NOT cover it
   lCtx.globalCompositeOperation = 'destination-out';
   lCtx.drawImage(garmentCanvas, 0, 0);
+  // ...and only ABOVE the garment's hem. Below the hem of a cropped garment (hoodie) the T-shirt
+  // worn underneath is really visible; partly erasing it there left white strips at the hips.
+  {
+    const ga = garmentCanvas.getContext('2d').getImageData(0, 0, W, H).data;
+    const cx = Math.round(warpData.midShoulderX || W / 2);
+    let hemY = -1;
+    for (let y = H - 1; y >= 0 && hemY < 0; y--) {
+      for (let dx = -6; dx <= 6; dx += 3) {
+        const x = cx + dx;
+        if (x >= 0 && x < W && ga[(y * W + x) * 4 + 3] > 40) { hemY = y; break; }
+      }
+    }
+    if (hemY > 0) {
+      lCtx.globalCompositeOperation = 'destination-out';
+      lCtx.fillRect(0, hemY - Math.round(canvasPxPerCm), W, H);
+    }
+  }
 
   // keep the T-shirt visible inside the neck opening (between the collar flaps)
   const l = avatar.landmarks || [];
@@ -4836,7 +4961,12 @@ async function getOrBuildTemplateCompositedLayers(warpData, gImg, avatarImg, can
   if (garment.cutFromWorn && !garment.garmentIsWhite) {
     removeTeeLeftovers(garmentCanvas, warpData.midShoulderX, avatarPxPerCm * ratio);
   }
-  fillGarmentHoles(garmentCanvas, 0.03, { x: warpData.midShoulderX, halfWidth: 6 * avatarPxPerCm * ratio });
+  fillGarmentHoles(
+    garmentCanvas,
+    0.03,
+    { x: warpData.midShoulderX, halfWidth: 6 * avatarPxPerCm * ratio },
+    garment.cutFromWorn === true
+  );
   defringeGarment(garmentCanvas);
   removeGarmentIslands(garmentCanvas);
   applyTemplateEdgeSoftening(garmentCanvas);
@@ -4869,10 +4999,11 @@ async function getOrBuildTemplateCompositedLayers(warpData, gImg, avatarImg, can
  * Pixels inside MediaPipe person mask that are NOT near-white (>215) and NOT near-black (<60).
  * Cleaned with 3px morphological close and 1px edge blur.
  */
-async function getOrBuildAvatarSkinMask(avatar, avatarImg, sleeveVisualEase = 0) {
+async function getOrBuildAvatarSkinMask(avatar, avatarImg, sleeveVisualEase = 0, keepArms = false) {
   if (!avatar || !avatarImg) return null;
 
-  const skinCacheKey = `${avatar.image}_${Math.round((sleeveVisualEase || 0) * 10)}`;
+  // keepArms: short-sleeve / sleeveless garments must NOT erase the avatar's own bare arms.
+  const skinCacheKey = `${avatar.image}_${Math.round((sleeveVisualEase || 0) * 10)}_${keepArms ? 'arms' : ''}`;
   if (state.avatarSkinMaskCanvas && state.avatarSkinMaskAvatarId === skinCacheKey) {
     return state.avatarSkinMaskCanvas;
   }
@@ -5128,7 +5259,7 @@ async function getOrBuildAvatarSkinMask(avatar, avatarImg, sleeveVisualEase = 0)
         if (!inPerson(x, y)) continue;
         const isTee = mn >= 170 && mx - mn <= 28;
         const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-        const isArmSkin = data[i] > data[i + 2] + 18 && data[i] >= data[i + 1] && lum > 60 && inArm(x, y);
+        const isArmSkin = !keepArms && data[i] > data[i + 2] + 18 && data[i] >= data[i + 1] && lum > 60 && inArm(x, y);
         if (!isTee && !isArmSkin) continue;
         const t = (x - bl) / Math.max(1, br - bl);
         pd[i]     = data[iL] * (1 - t) + data[iR] * t;
@@ -5634,7 +5765,7 @@ async function renderStage() {
           // offset (0, +0.6 cm), opacity 0.35, BEFORE the garment. N = 1.2 cm in canvas px.
           const canvasPxPerCm = state.avatar.pxPerCm * ratio;
           // 0. Clean plate: remove T-shirt pixels peeking out around the garment
-          await getOrBuildAvatarSkinMask(state.avatar, img, warpData.sleeveVisualEase || 0); // also builds state.avatarTeePlate
+          await getOrBuildAvatarSkinMask(state.avatar, img, warpData.sleeveVisualEase || 0, (warpData.garment?.sleeveType || 'long') !== 'long'); // also builds state.avatarTeePlate
           cleanTeeAroundGarment(ctx, layers.garmentCanvas, warpData, state.avatar, mapPoint, canvasPxPerCm, centerShiftX, centerShiftY, ratio);
           const shadowOffsetY = 0.6 * canvasPxPerCm;
           const shadowBlurPx = Math.round(1.2 * canvasPxPerCm);
@@ -5653,7 +5784,7 @@ async function renderStage() {
           // --- PHASE 6: LAYERED COMPOSITING ---
           // B. Neck emerging from collar V (with soft inner shadow)
           // C. Hands emerging from sleeve cuffs (with dark gradient inside cuff opening)
-          const skinMaskCanvas = await getOrBuildAvatarSkinMask(state.avatar, img, warpData.sleeveVisualEase || 0);
+          const skinMaskCanvas = await getOrBuildAvatarSkinMask(state.avatar, img, warpData.sleeveVisualEase || 0, (warpData.garment?.sleeveType || 'long') !== 'long');
           drawTemplateLayeredCompositing(ctx, warpData, state.avatar, skinMaskCanvas, centerShiftX, centerShiftY, ratio, mapPoint);
 
           // Phase 9C: Store active warpData and composited garment canvas for fit map hit testing

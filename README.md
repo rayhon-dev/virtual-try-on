@@ -130,3 +130,15 @@ charts are estimated (except one real garment); women's outerwear only for now; 
 
 Server catalog + API proxy + privacy controls → men's mannequin → automated garment preparation in
 the admin → multiple garments at once → mobile UI → bottoms → shop widget / marketplace integration.
+
+## Publishing (so every visitor sees the garments)
+
+Garments created in `admin.html` live only in that browser (IndexedDB). To publish them:
+
+1. `admin.html` → **Export all garments for publishing** → `catalog-export.json` is downloaded.
+2. `node tools/import-catalog.mjs path/to/catalog-export.json` → images go to `assets/garments/`,
+   data to `data/garments.json`.
+3. Commit, push, and serve the repo as a static site (e.g. GitHub Pages).
+
+Visitors without a photo can pick a **demo model** (`data/demoAvatars.json`, `assets/demo-avatars/`).
+On the public site there is no Gemini key, so an uploaded photo is used as-is (no AI redraw).

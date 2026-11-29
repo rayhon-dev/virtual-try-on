@@ -1,5 +1,28 @@
 {
   "_note": "Default size chart templates. Values in cm. S, M, L, XL with fields: chest, waist, shoulder, sleeve, length, hem. sizeChart is 'estimated'.",
+  "_modifiers": {
+    "designFit": {
+      "fitted":    { "chestEase": -6, "waistEase": -6, "shoulder": -1.0, "hem": -4, "sleeve": 0 },
+      "regular":   { "chestEase": 0,  "waistEase": 0,  "shoulder": 0,    "hem": 0,  "sleeve": 0 },
+      "relaxed":   { "chestEase": 8,  "waistEase": 8,  "shoulder": 1.5,  "hem": 6,  "sleeve": 0 },
+      "oversized": { "chestEase": 20, "waistEase": 20, "shoulder": 5.0,  "hem": 14, "sleeve": -3 }
+    },
+    "lengthStyle": {
+      "regular": { "lengthFactor": 1.0 },
+      "cropped": { "lengthFactor": 0.82 },
+      "long":    { "lengthFactor": 1.85 }
+    },
+    "sleeveType": {
+      "long":  { "sleeveOverride": null },
+      "short": { "sleeveOverride": 0 },
+      "none":  { "sleeveOverride": 0 }
+    },
+    "fabric": {
+      "knitStretchThreshold": 0.08,
+      "knitEaseDelta": -2,
+      "gatheredHemOffset": -20
+    }
+  },
   "templates": {
     "female_t-shirt": {
       "name": "Women's T-Shirt",

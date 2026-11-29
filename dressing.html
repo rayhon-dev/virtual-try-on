@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>Virtual Dressing Room — FitCheck Studio</title>
+  <title>FitCheck — Virtual try-on &amp; size advisor</title>
 
   <!-- Google Fonts (Loaded optionally & silently without blocking if offline) -->
   <script>
     if (typeof navigator !== 'undefined' && navigator.onLine) {
       const fontLink = document.createElement('link');
       fontLink.rel = 'stylesheet';
-      fontLink.href = 'https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap';
+      fontLink.href = 'https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap';
       fontLink.onerror = () => {};
       document.head.appendChild(fontLink);
     }
@@ -24,10 +24,11 @@
   <div class="dressing-layout">
     <header class="topbar">
       <a class="logo" href="dressing.html">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="m21 8-2 2-1.5-1.5 2-2z"/><path d="M15.3 3.9a9 9 0 0 1 4.8 4.8"/><path d="M7 18h10"/><path d="M7 14h10"/><path d="M7 10h10"/><path d="M7 22V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v17"/><path d="M12 2v2"/>
-        </svg>
-        FitCheck Studio
+        <img class="logo-img" src="assets/logo.png" alt="" width="36" height="36">
+        <span class="logo-text">
+          <span class="logo-name"><b>Fit</b>Check</span>
+          <span class="logo-tagline">Virtual try-on &amp; size advisor</span>
+        </span>
       </a>
     </header>
 
@@ -105,6 +106,11 @@
               <div class="avatar-action-column" style="display:flex;flex-direction:column;gap:8px">
                 <button type="button" class="btn btn-primary" id="start-avatar-btn">Create Avatar (with AI)</button>
                 <button type="button" class="btn btn-ghost" id="use-photo-direct-btn" style="border:1px solid var(--border-color);font-size:0.82rem">Use original photo (no AI)</button>
+              </div>
+
+              <div class="demo-models">
+                <p class="demo-models-title">…or try with a demo model</p>
+                <div id="demo-models-list" class="demo-models-list"><!-- filled from data/demoAvatars.json --></div>
               </div>
 
               <p class="privacy-note">Your photo is sent to Google Gemini to create your avatar and is stored only on this device. You can delete it any time.</p>

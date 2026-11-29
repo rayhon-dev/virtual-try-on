@@ -4,7 +4,8 @@
  * default size chart filling, validation, IndexedDB storage, and file downloads.
  */
 
-import { cleanGarmentImage, hasTransparentBackground, magicEraseRegion } from '../core/garmentImage.js';
+import { cleanGarmentImage, hasTransparentBackground, magicEraseRegion, medianGarmentColor, removeCuffSkin, closeThinSlits, defringeEdges } from '../core/garmentImage.js';
+import { buildChart, checkChartSanity, parseSizeChartText } from '../core/chartBuilder.js';
 import {
   listCustomGarments,
   saveCustomGarment,
@@ -21,11 +22,14 @@ const state = {
   anchors: {},             // { pointName: [x, y] in original image px }
   currentPointIndex: 0,
   draggingPoint: null,     // Name of anchor being dragged, if any
-  defaultCharts: null,     // Loaded from data/defaultCharts.json
+  defaultCharts: null,     // Loaded from data/defaultCharts.json ("templates")
+  chartModifiers: null,    // Loaded from data/defaultCharts.json ("_modifiers")
+  chartDirty: false,       // True once admin edits chart manually or pastes/loads existing chart
   catalogGarments: [],     // Existing catalog garments for ID uniqueness
   savedCustoms: [],        // Custom garments from IndexedDB
   canvasScale: 1.0,        // Display scale factor (canvas px / image px)
   isEditingExisting: false, // Flag if editing an existing custom garment
+  editingId: null,          // id of the garment opened with Edit (saving under that id is not an accidental overwrite)
   tolerance: 22,           // Current cleaning tolerance (default 22)
   magicEraserActive: false, // Whether magic eraser is active
   eraserHistory: [],       // History stack for Undo eraser: Array<ImageData>
@@ -78,6 +82,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   await loadDefaultCharts();
   await loadCatalogGarments();
   await refreshSavedList();
+  document.getElementById('export-catalog-btn')?.addEventListener('click', handleExportCatalog);
   setupUIEventListeners();
   setupAnchorCanvas();
   updateAnchorPrompt();
@@ -90,6 +95,7 @@ async function loadDefaultCharts() {
     if (res.ok) {
       const data = await res.json();
       state.defaultCharts = data.templates || {};
+      state.chartModifiers = data._modifiers || {};
     }
   } catch (err) {
     console.warn('Could not load defaultCharts.json:', err);
@@ -110,6 +116,40 @@ async function loadCatalogGarments() {
 }
 
 // Refresh saved custom garments list
+/**
+ * Export every garment saved in this browser (IndexedDB) into ONE file, catalog-export.json,
+ * with each image embedded as a data URL. tools/import-catalog.mjs turns it into
+ * assets/garments/<id>.png + entries in data/garments.json, so the published site shows the
+ * garments to every visitor (IndexedDB is per browser).
+ */
+async function handleExportCatalog() {
+  const btn = document.getElementById('export-catalog-btn');
+  try {
+    if (btn) { btn.disabled = true; btn.textContent = 'Exporting…'; }
+    const garments = await listCustomGarments();
+    const out = [];
+    for (const g of garments) {
+      const rec = await getCustomGarment(g.id);
+      if (!rec || !rec.imageBlob) continue;
+      const dataUrl = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(rec.imageBlob); });
+      const { imageBlob, image, refImage, ...meta } = rec;
+      out.push({ ...meta, imageDataUrl: dataUrl });
+    }
+    const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), garments: out })], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'catalog-export.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    if (btn) btn.textContent = `✓ Exported ${out.length} garments`;
+  } catch (err) {
+    console.error(err);
+    alert('Export failed: ' + (err.message || err));
+    if (btn) btn.textContent = '⬇ Export all garments for publishing';
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function refreshSavedList() {
   try {
     state.savedCustoms = await listCustomGarments();
@@ -452,6 +492,42 @@ function setupUIEventListeners() {
 
   // Size chart handlers
   fillChartBtn.addEventListener('click', handleFillDefaultChart);
+
+  const applyPastedChartBtn = document.getElementById('apply-pasted-chart-btn');
+  if (applyPastedChartBtn) {
+    applyPastedChartBtn.addEventListener('click', handleApplyPastedChart);
+  }
+
+  const sizeChartTable = document.getElementById('size-chart-table');
+  if (sizeChartTable) {
+    sizeChartTable.addEventListener('input', () => {
+      state.chartDirty = true;
+      validateSizeChart();
+    });
+  }
+
+  // Re-run default chart fill automatically when garment attributes change (unless manually edited)
+  const autoFillTriggerIds = [
+    'garment-gender',
+    'garment-type',
+    'garment-design-fit',
+    'garment-length-style',
+    'garment-sleeve-type',
+    'garment-stretch',
+    'garment-gathered-hem'
+  ];
+  autoFillTriggerIds.forEach(elId => {
+    const el = document.getElementById(elId);
+    if (el) {
+      el.addEventListener('change', () => {
+        if (!state.chartDirty) {
+          handleFillDefaultChart();
+        } else {
+          validateSizeChart();
+        }
+      });
+    }
+  });
 
   // Template fit & Worn Reference Image handlers (Phase 4B)
   const templateCheckbox = document.getElementById('garment-render-mode');
@@ -1140,6 +1216,25 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
 
   const ankleY = (p27 && p28) ? Math.min(p27.y, p28.y) : (p27 ? p27.y : (p28 ? p28.y : H + 100));
 
+  // Short-sleeve / sleeveless garments: the mannequin's bare arm (shoulder -> elbow -> wrist) is
+  // visible below the sleeve, so search for skin along the WHOLE arm, not only around the hands.
+  // Long sleeves keep the old behaviour (a skin-coloured fabric on the sleeve stays safe).
+  const sleeveType = options.sleeveType || 'long';
+  const armSegs = [];
+  if (sleeveType !== 'long') {
+    for (const [sh, el, wr] of [[p12, p14, p16], [p11, p13, p15]]) {
+      if (sh && el) armSegs.push([sh, el]);
+      if (el && wr) armSegs.push([el, wr]);
+    }
+  }
+  const armRadius = 6.5 * pxPerCm;
+  const distToSeg = (x, y, A, B) => {
+    const dx = B.x - A.x, dy = B.y - A.y, L2 = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((x - A.x) * dx + (y - A.y) * dy) / L2));
+    return Math.hypot(x - (A.x + t * dx), y - (A.y + t * dy));
+  };
+  const inArmAt = (x, y) => armSegs.some(([A, B]) => distToSeg(x, y, A, B) <= armRadius);
+
   for (let y = 0; y < H; y++) {
     const rowOffset = y * W;
     const inNeckY = (y >= chinY && y <= neckBottomY);
@@ -1160,6 +1255,8 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
           if (Math.hypot(x - h.x, y - h.y) <= h.r) { inHand = true; break; }
         }
       }
+
+      if (!inHand && armSegs.length && inArmAt(x, y)) inHand = true;
 
       if (inNeck || inHand || inFeet) {
         const pIdx = idx * 4;
@@ -1234,14 +1331,23 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
       const r = data[pIdx], g = data[pIdx + 1], b = data[pIdx + 2];
 
       if (isGreen) {
-        // Green spill anywhere on canvas
-        if (g > 100 && g > r * 1.15 && g > b * 1.15) {
+        // Chroma key by HUE, not brightness: the green suit in shadow is dark green (G ~ 60-90),
+        // which the old "G > 100" test kept (browser check: dark green strips left on the legs).
+        const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+        const sat = mx ? (mx - mn) / mx : 0;
+        const greenDominant = g === mx && g - Math.max(r, b) > 12;
+        if (greenDominant && sat > 0.22 && mx > 25) {
           alpha[idx] = 0;
           continue;
         }
-        if (belowHip && (g > r + 40 && g > b + 40)) {
+        // Below the hips nothing but the garment's hem can remain: background seen between the
+        // legs (light, colourless) is removed too (unless the garment itself is white).
+        if (belowHip && !garmentIsWhite && mn > 150 && mx - mn < 28) {
           alpha[idx] = 0;
+          continue;
         }
+        // Despill: green light reflected on the garment edges -> clamp G to the other channels.
+        if (g > Math.max(r, b)) data[pIdx + 1] = Math.max(r, b);
       } else {
         // Black leggings can show through a front opening above the hips (e.g. a cardigan split),
         // so start at the waist line for the black option.
@@ -1254,6 +1360,25 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
         }
       }
     }
+  }
+
+  // Step 2e2 (automatic): skin leftovers around the sleeve ends (fingers, wrist, hand edge).
+  // Along the last ~10 cm of each forearm and over the hand, remove SKIN-hue pixels that differ
+  // clearly from the garment's own colour. Replaces manual Brush Eraser work on the cuffs.
+  {
+    const garmentRGB = medianGarmentColor(data, alpha, W, H);
+    const cuffSegs = [];
+    for (const [wr, el, fing] of [[p16, p14, [p18, p20, p22]], [p15, p13, [p17, p19, p21]]]) {
+      if (!wr) continue;
+      let ux = 0, uy = 1;
+      if (el) { const l = Math.hypot(wr.x - el.x, wr.y - el.y) || 1; ux = (wr.x - el.x) / l; uy = (wr.y - el.y) / l; }
+      const f = fing.filter(Boolean);
+      const tip = f.length
+        ? { x: wr.x + (f.reduce((a, q) => a + q.x, 0) / f.length - wr.x) * 1.5, y: wr.y + (f.reduce((a, q) => a + q.y, 0) / f.length - wr.y) * 1.5 }
+        : { x: wr.x + ux * 9 * pxPerCm, y: wr.y + uy * 9 * pxPerCm };
+      cuffSegs.push([{ x: wr.x - ux * 10 * pxPerCm, y: wr.y - uy * 10 * pxPerCm }, tip, Math.max(16, 4.8 * pxPerCm)]);
+    }
+    removeCuffSkin(alpha, data, W, H, cuffSegs, garmentRGB);
   }
 
   // Step 2f: Clean up:
@@ -1367,6 +1492,14 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
     }
   }
 
+  // 2b. Automatic: close THIN slits inside the garment (a removed dark seam / sliver of skin between
+  // sleeve and body). The neckline / front opening in the centre band is left alone.
+  closeThinSlits(a, data, W, H, Math.max(3, Math.round(1.3 * pxPerCm)),
+    { x: (p11 && p12) ? (p11.x + p12.x) / 2 : W / 2, halfWidth: 6 * pxPerCm });
+
+  // 2c. Automatic: peel the light background "teeth" off the outer edge (not for white garments).
+  if (!garmentIsWhite) defringeEdges(a, data, W, H, medianGarmentColor(data, a, W, H));
+
   // 3. Defringe: along alpha boundary, if pixel was adjacent to a removed near-white pixel, desaturate/darken slightly
   for (let y = 1; y < H - 1; y++) {
     const rowOffset = y * W;
@@ -1466,7 +1599,8 @@ async function handleCutGarmentFromWorn() {
     const cutCanvas = await cutGarmentFromWornImage(state.refImage, {
       mannequinLegs,
       garmentIsWhite,
-      neckline
+      neckline,
+      sleeveType: document.getElementById('garment-sleeve-type')?.value || 'long'
     });
 
     // Convert cutCanvas to PNG blob
@@ -2117,11 +2251,8 @@ function validateAndDisplayAnchors() {
 }
 
 // --- Card 4: Size Chart Table & Default Fill ---
-function handleFillDefaultChart() {
-  if (!state.defaultCharts) return;
-
-  const gender = document.getElementById('garment-gender').value;
-  const type = document.getElementById('garment-type').value;
+function resolveDefaultTemplate(gender, type, category) {
+  if (!state.defaultCharts) return { template: null, usedFallback: false, fallbackName: '' };
 
   const targetKey = `${gender}_${type}`;
   let template = state.defaultCharts[targetKey];
@@ -2129,14 +2260,45 @@ function handleFillDefaultChart() {
   let fallbackName = '';
 
   if (!template) {
-    // Fall back to nearest with same gender
-    const fallbacks = Object.keys(state.defaultCharts).filter(k => k.startsWith(`${gender}_`));
-    if (fallbacks.length > 0) {
-      template = state.defaultCharts[fallbacks[0]];
+    // Prefer same category + gender, then fall back to any template with same gender
+    const sameGenderKeys = Object.keys(state.defaultCharts).filter(k => k.startsWith(`${gender}_`));
+    const sameCategoryKeys = sameGenderKeys.filter(k => state.defaultCharts[k]?.category === category);
+    const pickKeys = sameCategoryKeys.length > 0 ? sameCategoryKeys : sameGenderKeys;
+    if (pickKeys.length > 0) {
+      template = state.defaultCharts[pickKeys[0]];
       usedFallback = true;
       fallbackName = template.name;
     }
   }
+  return { template, usedFallback, fallbackName };
+}
+
+function populateSizeChartTable(sizes) {
+  for (const [sizeName, dims] of Object.entries(sizes)) {
+    const row = document.querySelector(`#size-chart-table tr[data-size="${sizeName}"]`);
+    if (!row) continue;
+    for (const [field, val] of Object.entries(dims)) {
+      const inp = row.querySelector(`input[data-field="${field}"]`);
+      if (inp && val !== undefined && val !== null) {
+        inp.value = val;
+      }
+    }
+  }
+}
+
+function handleFillDefaultChart() {
+  if (!state.defaultCharts) return;
+
+  const gender = document.getElementById('garment-gender').value;
+  const type = document.getElementById('garment-type').value;
+  const category = document.getElementById('garment-category').value;
+  const designFit = document.getElementById('garment-design-fit')?.value || 'regular';
+  const lengthStyle = document.getElementById('garment-length-style')?.value || 'regular';
+  const sleeveType = document.getElementById('garment-sleeve-type')?.value || 'long';
+  const stretch = parseFloat(document.getElementById('garment-stretch')?.value) || 0;
+  const gatheredHem = Boolean(document.getElementById('garment-gathered-hem')?.checked);
+
+  const { template, usedFallback, fallbackName } = resolveDefaultTemplate(gender, type, category);
 
   const notice = document.getElementById('chart-fallback-notice');
   if (usedFallback) {
@@ -2147,15 +2309,63 @@ function handleFillDefaultChart() {
   }
 
   if (template && template.sizes) {
-    for (const [sizeName, dims] of Object.entries(template.sizes)) {
-      const row = document.querySelector(`#size-chart-table tr[data-size="${sizeName}"]`);
-      if (!row) continue;
-      for (const [field, val] of Object.entries(dims)) {
-        const inp = row.querySelector(`input[data-field="${field}"]`);
-        if (inp) inp.value = val;
-      }
+    const builtSizes = buildChart(template, state.chartModifiers || {}, {
+      designFit,
+      lengthStyle,
+      sleeveType,
+      stretch,
+      type,
+      gatheredHem
+    });
+    populateSizeChartTable(builtSizes);
+
+    state.chartDirty = false;
+    const chartTypeEl = document.getElementById('garment-chart-type');
+    if (chartTypeEl) chartTypeEl.value = 'estimated';
+
+    const fillNoteEl = document.getElementById('chart-fill-note');
+    if (fillNoteEl) {
+      fillNoteEl.textContent = `Estimated from template ${template.name} + ${designFit} fit + ${lengthStyle} length. Measure the garment or paste the shop's size chart for accuracy.`;
+      fillNoteEl.style.display = 'block';
+    }
+
+    validateSizeChart();
+  }
+}
+
+function handleApplyPastedChart() {
+  const inputEl = document.getElementById('paste-chart-input');
+  const statusEl = document.getElementById('paste-chart-status');
+  if (!inputEl) return;
+
+  const gender = document.getElementById('garment-gender')?.value || 'female';
+  const type = document.getElementById('garment-type')?.value || 'sweater';
+  const category = document.getElementById('garment-category')?.value || 'tops';
+  const { template } = resolveDefaultTemplate(gender, type, category);
+
+  try {
+    const { sizes, parsedCount, derived } = parseSizeChartText(inputEl.value, template?.sizes || null);
+    populateSizeChartTable(sizes);
+    state.chartDirty = true;
+
+    const chartTypeEl = document.getElementById('garment-chart-type');
+    if (chartTypeEl) chartTypeEl.value = 'official';
+
+    const fillNoteEl = document.getElementById('chart-fill-note');
+    if (fillNoteEl) fillNoteEl.style.display = 'none';
+
+    if (statusEl) {
+      statusEl.textContent = derived
+        ? `Parsed ${parsedCount} size and derived remaining sizes using template steps.`
+        : `Parsed ${parsedCount} sizes from shop chart.`;
+      statusEl.style.color = '#10b981';
     }
     validateSizeChart();
+  } catch (err) {
+    if (statusEl) {
+      statusEl.textContent = err.message || 'Could not parse size chart.';
+      statusEl.style.color = '#ef4444';
+    }
   }
 }
 
@@ -2215,8 +2425,8 @@ function validateSizeChart() {
     // Long coats (Length Style = "Long coat") reach the knee/calf, so allow up to 150 cm for them.
     const isLongCoat = document.getElementById('garment-length-style')?.value === 'long';
     const maxLength = isLongCoat ? 150 : 100;
-    if (row.length < 40 || row.length > maxLength) {
-      msgEl.textContent = `Size ${s}: length ${row.length}cm is outside plausible range (40–${maxLength} cm).`
+    if (row.length < 20 || row.length > maxLength) {
+      msgEl.textContent = `Size ${s}: length ${row.length}cm is outside plausible range (20–${maxLength} cm).`
         + (isLongCoat ? '' : ' For a knee/calf-length coat set "Length Style" to "Long coat".');
       msgEl.style.display = 'flex';
       return { valid: false };
@@ -2260,6 +2470,17 @@ function validateSizeChart() {
     }
   }
 
+  const sanityEl = document.getElementById('chart-sanity-msg');
+  if (sanityEl) {
+    const warnings = checkChartSanity(sizes);
+    if (warnings.length > 0) {
+      sanityEl.textContent = `⚠️ Sanity check: ${warnings.join(' ')}`;
+      sanityEl.style.display = 'flex';
+    } else {
+      sanityEl.style.display = 'none';
+    }
+  }
+
   msgEl.style.display = 'none';
   return { valid: true, sizes };
 }
@@ -2300,6 +2521,19 @@ async function handleSaveGarment() {
     statusEl.textContent = `ID "${id}" collides with a standard catalog item. Please choose a different ID.`;
     statusEl.style.display = 'flex';
     return;
+  }
+
+  // Never overwrite another saved garment silently (a new garment named "Jacket" once replaced an
+  // older garment that had the same auto-generated ID). Opening a garment with Edit is allowed to save over itself.
+  if (state.editingId !== id) {
+    let existing = null;
+    try { existing = await getCustomGarment(id); } catch (_) {}
+    if (existing && !confirm(`A garment with ID "${id}" ("${existing.name}") is already saved in this browser.\nSaving will REPLACE it.\n\nReplace it? (Cancel, then change the name or the Slug ID.)`)) {
+      statusEl.className = 'error-banner';
+      statusEl.textContent = `Not saved: ID "${id}" already exists. Change the garment name or the Slug ID.`;
+      statusEl.style.display = 'flex';
+      return;
+    }
   }
 
   // 3. Anchors Check (optional for template garments)
@@ -2501,6 +2735,10 @@ function handleDownloadFiles() {
  */
 async function loadGarmentIntoForm(item) {
   state.isEditingExisting = true;
+  state.editingId = item.id || null;
+  state.chartDirty = true;
+  const fillNoteEl = document.getElementById('chart-fill-note');
+  if (fillNoteEl) fillNoteEl.style.display = 'none';
   document.getElementById('garment-name').value = item.name || '';
   document.getElementById('garment-id').value = item.id || '';
   document.getElementById('garment-category').value = item.category || 'tops';

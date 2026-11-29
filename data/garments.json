@@ -63,6 +63,7 @@
     },
     {
       "id": "leather-jacket-men",
+      "hidden": true,
       "sizeChart": "estimated",
       "name": "Stand-Collar Leather Jacket",
       "category": "outerwear",

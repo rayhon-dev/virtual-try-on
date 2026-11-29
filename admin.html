@@ -201,6 +201,7 @@
           <label for="garment-length-style">Length Style</label>
           <select id="garment-length-style" class="form-select">
             <option value="regular">Regular (hip / upper thigh)</option>
+            <option value="cropped">Cropped (above hip)</option>
             <option value="long">Long coat (knee / calf) – length not scored</option>
           </select>
         </div>
@@ -208,6 +209,13 @@
         <div class="form-group">
           <label for="garment-stretch">Fabric Stretch <span class="tooltip-hint" title="Fraction of stretch, e.g. 0.02 = 2%, 0.10 = 10%">(fraction 0–0.3)</span></label>
           <input type="number" id="garment-stretch" class="form-input" min="0" max="0.3" step="0.01" value="0.05">
+        </div>
+
+        <div class="form-group" style="display:flex; align-items:flex-end; padding-bottom:6px;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.8125rem; margin:0; user-select:none;">
+            <input type="checkbox" id="garment-gathered-hem" style="width:16px; height:16px; cursor:pointer;">
+            <span>Gathered / ribbed hem <span class="text-xs muted">(hoodie / sweater)</span></span>
+          </label>
         </div>
 
         <div class="form-group">
@@ -402,6 +410,17 @@
         <button type="button" class="btn btn-ghost" id="fill-default-chart-btn" style="border:1px solid var(--line);font-size:0.8125rem;">⚡ Fill Default Chart</button>
       </div>
 
+      <details id="paste-chart-details" style="margin-bottom:12px; padding:8px 12px; background:var(--paper-2); border:1px solid var(--line); border-radius:6px;">
+        <summary style="cursor:pointer; font-size:0.8125rem; font-weight:600; color:var(--accent); user-select:none;">📋 Paste size chart from shop</summary>
+        <div style="margin-top:8px;">
+          <textarea id="paste-chart-input" rows="4" class="form-input" style="width:100%; font-family:var(--font-mono); font-size:0.78rem;" placeholder="Paste table (e.g. Size Chest Waist Shoulder Sleeve Length Hem&#10;M 96 80 40 60 62 96) or single size (e.g. Chest: 96, Waist: 80, Length: 62)"></textarea>
+          <div style="display:flex; align-items:center; gap:10px; margin-top:8px;">
+            <button type="button" class="btn btn-primary" id="apply-pasted-chart-btn" style="font-size:0.8125rem;">Parse &amp; Fill Chart</button>
+            <span id="paste-chart-status" class="text-xs muted"></span>
+          </div>
+        </div>
+      </details>
+
       <div id="chart-fallback-notice" class="notice-banner" style="display:none;"></div>
 
       <div class="chart-table-wrap">
@@ -458,6 +477,8 @@
         </table>
       </div>
 
+      <div id="chart-fill-note" class="text-xs muted" style="display:none; margin-top:8px;"></div>
+
       <div class="chart-definitions">
         <strong>Measurement Definitions:</strong><br>
         • <em>Chest / Waist / Hem:</em> FULL circumference around body in cm.<br>
@@ -466,6 +487,7 @@
         • <em>Length:</em> Shoulder high point straight down to bottom hem.
       </div>
 
+      <div id="chart-sanity-msg" class="notice-banner" style="display:none; margin-top:8px;"></div>
       <div id="chart-validation-msg" class="error-banner" style="display:none;"></div>
     </section>
 
@@ -497,6 +519,10 @@
         <span>Your Custom Garments</span>
         <span id="saved-count-badge" class="badge" style="font-size:0.75rem;background:var(--paper-2);border:1px solid var(--line);padding:2px 8px;border-radius:999px;">0</span>
       </h3>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0 12px;">
+        <button type="button" class="btn btn-primary" id="export-catalog-btn" style="font-size:0.8125rem;">⬇ Export all garments for publishing</button>
+        <span class="text-xs muted">Downloads <code>catalog-export.json</code>. Run <code>node tools/import-catalog.mjs catalog-export.json</code> so the garments become part of the website for everyone.</span>
+      </div>
       <div id="saved-garments-list" class="saved-grid">
         <!-- Rendered by JS -->
       </div>

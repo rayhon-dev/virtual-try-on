@@ -1387,3 +1387,28 @@
     flex-shrink: 0;
   }
 }
+
+/* Demo models: ready-made avatars for visitors without a photo */
+.demo-models { margin-top: 14px; }
+.demo-models-title { font-size: 0.8rem; color: var(--ink-soft); margin: 0 0 8px; }
+.demo-models-list { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.demo-model-btn {
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: #fff;
+  cursor: pointer; font-size: 0.72rem; color: var(--ink);
+}
+.demo-model-btn:hover { border-color: var(--ink); }
+.demo-model-btn img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; object-position: top; border-radius: 6px; }
+.demo-model-btn:disabled { opacity: 0.5; cursor: wait; }
+
+/* Women's / Men's sections in the wardrobe */
+.catalog-section-title {
+  grid-column: 1 / -1;
+  margin: 8px 0 2px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted, #6b7280);
+}
+.catalog-section-title:first-child { margin-top: 0; }

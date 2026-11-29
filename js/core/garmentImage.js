@@ -365,3 +365,119 @@ export function magicEraseRegion(canvas, startX, startY, tolerance = 22) {
   ctx.putImageData(imgData, 0, 0);
   return true;
 }
+
+// ---------------------------------------------------------------------------
+// Automatic clean-up helpers for "Cut garment" (admin). They work on plain arrays
+// (alpha: Uint8Array 0/255, rgba: Uint8ClampedArray) so they can be tested in Node.
+// ---------------------------------------------------------------------------
+
+/** Median RGB of the opaque, non-skin-looking pixels = the garment's typical colour. */
+export function medianGarmentColor(rgba, alpha, w, h, step = 5) {
+  const R = [], G = [], B = [];
+  for (let p = 0; p < w * h; p += step) {
+    if (alpha[p] < 200) continue;
+    const r = rgba[p * 4], g = rgba[p * 4 + 1], b = rgba[p * 4 + 2];
+    R.push(r); G.push(g); B.push(b);
+  }
+  if (!R.length) return [128, 128, 128];
+  const med = (a) => { a.sort((x, y) => x - y); return a[a.length >> 1]; };
+  return [med(R), med(G), med(B)];
+}
+
+const dist3 = (r, g, b, c) => Math.hypot(r - c[0], g - c[1], b - c[2]);
+
+/**
+ * Remove skin-coloured leftovers (fingers, wrist, hand edge) around the end of each sleeve.
+ * segs = [[A, B, radiusPx], ...] line segments covering the forearm end + the hand.
+ * A pixel goes only if it has a SKIN hue AND differs clearly from the garment's own colour,
+ * so a beige / camel sleeve is not eaten.
+ */
+export function removeCuffSkin(alpha, rgba, w, h, segs, garmentRGB, minDist = 55) {
+  let removed = 0;
+  for (const [A, B, rad] of segs) {
+    const x0 = Math.max(0, Math.floor(Math.min(A.x, B.x) - rad)), x1 = Math.min(w - 1, Math.ceil(Math.max(A.x, B.x) + rad));
+    const y0 = Math.max(0, Math.floor(Math.min(A.y, B.y) - rad)), y1 = Math.min(h - 1, Math.ceil(Math.max(A.y, B.y) + rad));
+    const dx = B.x - A.x, dy = B.y - A.y, L2 = dx * dx + dy * dy || 1;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const p = y * w + x;
+      if (!alpha[p]) continue;
+      const t = Math.max(0, Math.min(1, ((x - A.x) * dx + (y - A.y) * dy) / L2));
+      if (Math.hypot(x - (A.x + t * dx), y - (A.y + t * dy)) > rad) continue;
+      const r = rgba[p * 4], g = rgba[p * 4 + 1], b = rgba[p * 4 + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const skinHue = r > b + 14 && r >= g - 4 && lum > 55;
+      if (skinHue && dist3(r, g, b, garmentRGB) > minDist) { alpha[p] = 0; removed++; }
+    }
+  }
+  return removed;
+}
+
+/**
+ * Close THIN slits inside the garment (gap <= maxGap px, solid on both sides) in rows and columns,
+ * colouring the new pixels by interpolating the two sides. Real garments have no such slits; they
+ * come from the cut removing a dark seam / shadow as "leggings" or a sliver of skin. Wide gaps
+ * (neckline, space between arm and body) stay. protect = {x, halfWidth}: centre band left alone.
+ */
+export function closeThinSlits(alpha, rgba, w, h, maxGap, protect = null) {
+  let filled = 0;
+  const inCentre = (x) => protect && Math.abs(x - protect.x) < protect.halfWidth;
+  const fill = (p0, p1, step, n) => {   // fill n pixels strictly between p0 and p1
+    for (let k = 1; k <= n; k++) {
+      const p = p0 + k * step, t = k / (n + 1);
+      for (let c = 0; c < 3; c++) rgba[p * 4 + c] = Math.round(rgba[p0 * 4 + c] * (1 - t) + rgba[p1 * 4 + c] * t);
+      rgba[p * 4 + 3] = 255; alpha[p] = 255; filled++;
+    }
+  };
+  // rows (vertical slits)
+  for (let y = 0; y < h; y++) {
+    let last = -1;
+    for (let x = 0; x < w; x++) {
+      if (alpha[y * w + x]) {
+        if (last >= 0) {
+          const gap = x - last - 1;
+          if (gap > 0 && gap <= maxGap && !inCentre((x + last) / 2)) fill(y * w + last, y * w + x, 1, gap);
+        }
+        last = x;
+      }
+    }
+  }
+  // columns (horizontal slits)
+  for (let x = 0; x < w; x++) {
+    if (inCentre(x)) continue;
+    let last = -1;
+    for (let y = 0; y < h; y++) {
+      if (alpha[y * w + x]) {
+        if (last >= 0) {
+          const gap = y - last - 1;
+          if (gap > 0 && gap <= maxGap) fill(last * w + x, y * w + x, w, gap);
+        }
+        last = y;
+      }
+    }
+  }
+  return filled;
+}
+
+/**
+ * Peel light, colourless background fringe off the OUTER edge of a darker garment (the "teeth"
+ * seen along sleeve edges after a cut). Repeats `radius` times: every boundary pixel that is light
+ * and clearly different from the garment's own colour is removed. Skip it for white garments.
+ */
+export function defringeEdges(alpha, rgba, w, h, garmentRGB, radius = 3) {
+  let removed = 0;
+  for (let pass = 0; pass < radius; pass++) {
+    const kill = [];
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const p = y * w + x;
+      if (!alpha[p]) continue;
+      if (alpha[p - 1] && alpha[p + 1] && alpha[p - w] && alpha[p + w]) continue;   // not on the boundary
+      const r = rgba[p * 4], g = rgba[p * 4 + 1], b = rgba[p * 4 + 2];
+      const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+      if (mn > 135 && mx - mn < 45 && dist3(r, g, b, garmentRGB) > 70) kill.push(p);
+    }
+    if (!kill.length) break;
+    for (const p of kill) alpha[p] = 0;
+    removed += kill.length;
+  }
+  return removed;
+}

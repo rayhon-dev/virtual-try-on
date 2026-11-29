@@ -278,6 +278,23 @@ export function findBlockingZone(result, zoneRules) {
 }
 
 /**
+ * How safely a size sits INSIDE its target ranges: for every zone, the distance to the nearest edge of the
+ * range divided by half the range width; the smallest of these is the result (higher = safer, 0 = on an edge,
+ * negative = outside). Only used to break ties: two sizes can both score 100 ("inside the range") while one of
+ * them sits right on an edge (e.g. a length 3 cm short, a sleeve 0.3 cm into its range).
+ */
+function edgeMargin(result) {
+  let margin = Infinity;
+  for (const z of result.zones) {
+    if (z.status === STATUS.NA || !z.weight || !z.target) continue;
+    const [min, max] = z.target;
+    const half = (max - min) / 2 || 1;
+    margin = Math.min(margin, Math.min(z.ease - min, max - z.ease) / half);
+  }
+  return margin;
+}
+
+/**
  * Evaluate every size and pick the best one for the chosen preference: the highest score
  * (a tie goes to the smaller size). A size "fits" when nothing is too tight and the score is good.
  * Returns { bestSize, best, results, fits, blocking, verdict, hint }
@@ -285,7 +302,12 @@ export function findBlockingZone(result, zoneRules) {
  */
 export function recommendSize(body, garment, preference, rules) {
   const results = getSizeNames(garment).map((s) => evaluateSize(body, garment, s, preference, rules));
-  const best = results.reduce((a, r) => (r.score > a.score ? r : a)); // ties keep the smaller size
+  // Highest score wins. On a tie (several sizes score the same, e.g. 100) the size that sits furthest from the
+  // edges of the target ranges wins; if that is equal too, the smaller size stays (reduce keeps `a`).
+  const best = results.reduce((a, r) => {
+    if (r.score !== a.score) return r.score > a.score ? r : a;
+    return edgeMargin(r) > edgeMargin(a) + 1e-9 ? r : a;
+  });
 
   const fits = !best.hasTooTight && best.score >= rules.scoring.minGoodScore;
   const blocking = fits ? null : findBlockingZone(best, getZoneRules(rules, garment.category));

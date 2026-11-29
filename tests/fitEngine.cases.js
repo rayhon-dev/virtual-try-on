@@ -373,6 +373,24 @@ export const TEST_CASES = [
       assertTrue(rLong.score >= 90, `well-fitting long coat should score >= 90, got ${rLong.score}`);
     },
   },
+  {
+    name: '33. Tie-break: two sizes score 100, the one further from the range edges wins (not just the smaller)',
+    run({ rules }) {
+      // Female body, oversized preference, outerwear. S sits at the edge of the length and sleeve ranges,
+      // M is comfortably inside, both score 100.
+      const body = { height: 175, chest: 87, waist: 74, hip: 97, shoulder: 37, armLength: 59, torsoLength: 53 };
+      const g = {
+        id: 'blazer-test', category: 'outerwear', designFit: 'oversized', sleeveType: 'long',
+        sizes: {
+          S: { chest: 116, waist: 110, shoulder: 43.5, sleeve: 56, length: 50, hem: 104 },
+          M: { chest: 122, waist: 116, shoulder: 45, sleeve: 57, length: 51.5, hem: 110 },
+        },
+      };
+      const rec = recommendSize(body, g, 'oversized', rules);
+      assertEqual(rec.results[0].score, rec.results[1].score, 'both sizes must tie on score');
+      assertEqual(rec.bestSize, 'M', 'the size further from the range edges wins the tie');
+    },
+  },
 ];
 
 /** Run all cases; returns [{ name, passed, error }]. */

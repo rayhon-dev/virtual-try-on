@@ -1,0 +1,101 @@
+{
+  "_note": "Ready-made standard-pose demo models (AI-generated fictional people) for visitors who do not upload a photo. Measurements (cm) are fixed values estimated from each photo, so a demo model always gives the same size results; they are saved as the body when the model is picked.",
+  "avatars": [
+    {
+      "id": "petite-female",
+      "label": "Petite",
+      "image": "assets/demo-avatars/petite-female.webp",
+      "gender": "female",
+      "h": 152,
+      "measurements": {
+        "height": 152,
+        "chest": 82,
+        "waist": 62,
+        "hip": 87,
+        "shoulder": 35.5,
+        "armLength": 51.5,
+        "torsoLength": 46
+      }
+    },
+    {
+      "id": "curvy-female",
+      "label": "Average",
+      "image": "assets/demo-avatars/curvy-female.webp",
+      "gender": "female",
+      "h": 166,
+      "measurements": {
+        "height": 166,
+        "chest": 87.5,
+        "waist": 66.5,
+        "hip": 92.5,
+        "shoulder": 38,
+        "armLength": 56,
+        "torsoLength": 51
+      }
+    },
+    {
+      "id": "tall-female",
+      "label": "Tall",
+      "image": "assets/demo-avatars/tall-female.webp",
+      "gender": "female",
+      "h": 182,
+      "measurements": {
+        "height": 182,
+        "chest": 95,
+        "waist": 72,
+        "hip": 100.5,
+        "shoulder": 41.5,
+        "armLength": 61,
+        "torsoLength": 54
+      }
+    },
+    {
+      "id": "plus-female",
+      "label": "Plus-size",
+      "image": "assets/demo-avatars/plus-female.webp",
+      "gender": "female",
+      "h": 165,
+      "measurements": {
+        "height": 165,
+        "chest": 96,
+        "waist": 72.5,
+        "hip": 101.5,
+        "shoulder": 41.5,
+        "armLength": 56,
+        "torsoLength": 51
+      }
+    },
+    {
+      "id": "avg-male",
+      "label": "Male",
+      "image": "assets/demo-avatars/avg-male.webp",
+      "gender": "male",
+      "h": 178,
+      "measurements": {
+        "height": 178,
+        "chest": 101,
+        "waist": 90,
+        "hip": 99,
+        "shoulder": 43.5,
+        "armLength": 60,
+        "torsoLength": 55.5
+      }
+    },
+    {
+      "id": "plus-male",
+      "label": "Male plus",
+      "image": "assets/demo-avatars/plus-male.webp",
+      "gender": "male",
+      "h": 175,
+      "measurements": {
+        "height": 175,
+        "chest": 119.5,
+        "waist": 108,
+        "hip": 109.5,
+        "shoulder": 49.5,
+        "armLength": 59.5,
+        "torsoLength": 56.5
+      }
+    }
+  ]
+}
