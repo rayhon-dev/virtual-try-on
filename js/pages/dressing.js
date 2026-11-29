@@ -1,9 +1,3 @@
-/**
- * dressing.js — H&M-style Dressing Room page logic.
- * Handles AI avatar generation, Ready avatar upload, Test avatar loading,
- * MediaPipe Pose Landmarker, and virtual try-on.
- */
-
 import { generateAvatar, loadGeminiApiKey } from '../core/avatarGen.js';
 import { checkPhoto } from '../core/photoCheck.js';
 import { validateGeminiOutput } from '../core/geminiValidate.js';
@@ -173,11 +167,7 @@ function getGarmentCategory(g) {
   return cat || 'outerwear';
 }
 
-// --- Core Logic ---
-/**
- * Phase 9D: Determine verdict badge and plain-language recommendation text from zones.
- * Badges: Great fit / Good fit / Slightly tight / Too small / Slightly loose / Too big.
- */
+
 function getFitVerdictAndRecommendation(size, garment, evalRes, rec, pref) {
   const zones = evalRes?.zones || [];
   const chest = zones.find(z => z.zone === 'chest');
@@ -251,8 +241,7 @@ function getFitVerdictAndRecommendation(size, garment, evalRes, rec, pref) {
   let recommendationText = '';
 
   if (!recFits) {
-    // No size in this garment fits the body well
-    // Name the zone that is furthest outside its target range (not just the first one in the list):
+    
     // a jacket that was only 1 cm short at the chest but 7 cm short at the waist said "chest".
     const furthest = (list) => list.reduce((a, z) => (a && violationOf(a) >= violationOf(z) ? a : z), null);
     const worst = furthest(tooTightZones) || furthest(tooLooseZones) || furthest(tightZones) || furthest(looseZones) || chest || zones[0];
@@ -325,13 +314,7 @@ function getFitVerdictAndRecommendation(size, garment, evalRes, rec, pref) {
   return { verdictLabel, verdictClass, recommendationText };
 }
 
-/**
- * Grid mode (tests/tryon-grid.html). URL params:
- *   avatar=<image URL> | avatar=current (the avatar saved in this browser, read-only)
- *   gender, h, chest, waist, hip, shoulder   body measurements (cm)
- *   garments=id1,id2   size=best|S|M|L|XL   pref=regular|...
- * For each garment: render, then postMessage({type:'grid-shot', ...}) to the parent page.
- */
+
 async function runGridMode() {
   const q = new URLSearchParams(window.location.search);
   const post = (msg) => window.parent.postMessage({ source: 'tryon-grid', run: q.get('run'), ...msg }, '*');
@@ -1142,14 +1125,7 @@ async function handleAcceptAvatar() {
   }
 }
 
-/**
- * Estimate body measurements from the avatar photo, given the user's height.
- * Front widths come from the MediaPipe person mask (bodyOutline), converted to cm with
- * pxPerCm = heightPx / height. A circumference is approximated as an ellipse whose depth is a
- * fixed fraction of the front width (Ramanujan's formula). When the arms touch the body the mask
- * width is too big, so it is replaced by a typical ratio of the shoulder width and marked "low".
- * Returns { values: {key: cm}, low: Set<key> }. These are ESTIMATES: the user must confirm them.
- */
+
 function estimateMeasurementsFromPhoto(avatar, heightCm, gender) {
   const out = { values: {}, low: new Set() };
   if (!avatar || !avatar.heightPx || !avatar.landmarks || !heightCm) return out;
@@ -1372,7 +1348,7 @@ function handleSaveMeasurements() {
 
   showFlowState('ready');
   if (crossCheckWarning) {
-    showMessage(`⚠️ ${crossCheckWarning}`, false);
+    showMessage(` ${crossCheckWarning}`, false);
   }
   refreshWornForCurrentBody();
   renderStage();
