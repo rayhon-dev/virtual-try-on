@@ -203,6 +203,14 @@
         </div>
 
         <div class="form-group">
+          <label for="garment-sleeve-style">Sleeve Construction</label>
+          <select id="garment-sleeve-style" class="form-select">
+            <option value="set-in">Set-in shoulder (classic / jacket / shirt)</option>
+            <option value="drop">Drop-shoulder (oversized / hoodie / sweater)</option>
+          </select>
+        </div>
+
+        <div class="form-group">
           <label for="garment-length-style">Length Style</label>
           <select id="garment-length-style" class="form-select">
             <option value="regular">Regular (hip / upper thigh)</option>
@@ -299,8 +307,10 @@
               <div style="display:flex; align-items:center; gap:6px;">
                 <label for="cut-neckline-select" class="text-xs" style="font-weight:600; white-space:nowrap;">Neckline:</label>
                 <select id="cut-neckline-select" class="form-select" style="font-size:0.8125rem; padding:3px 8px; width:auto;">
-                  <option value="closed" selected>Closed collar</option>
-                  <option value="openV">Open V (top underneath shows)</option>
+                  <option value="closed" selected>Closed / High collar</option>
+                  <option value="crew">Crew / Round neck</option>
+                  <option value="openV">Open V-neck (top underneath shows)</option>
+                  <option value="collar">Shirt / Lapel collar</option>
                 </select>
               </div>
 

@@ -239,11 +239,17 @@ function setupUIEventListeners() {
     colorHex.textContent = colorInput.value;
   });
 
-  // Sleeve type changes require updating anchor sequence
+  // Sleeve type changes require updating anchor sequence and sleeve construction availability
+  const syncSleeveStyleEnabled = () => {
+    const ssEl = document.getElementById('garment-sleeve-style');
+    if (ssEl) ssEl.disabled = (sleeveSelect.value !== 'long');
+  };
   sleeveSelect.addEventListener('change', () => {
+    syncSleeveStyleEnabled();
     updateAnchorPrompt();
     drawAnchorsOnCanvas();
   });
+  syncSleeveStyleEnabled();
 
   // Background removal handlers
   removeBgBtn.addEventListener('click', handleRemoveBackground);
@@ -1320,6 +1326,14 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
   const hipLineY = (p23 && p24) ? Math.min(p23.y, p24.y) : ((p11 && p12) ? shoulderY + 45 * pxPerCm : H * 0.55);
   const isGreen = (mannequinLegs === 'green');
   const waistLineY = (p23 && p24 && p11 && p12) ? shoulderY + 0.62 * (hipLineY - shoulderY) : hipLineY;
+  const lengthStyle = options.lengthStyle || 'regular';
+  const garmentRGBForLegs = medianGarmentColor(data, alpha, W, H);
+  const garmentLumForLegs = 0.299 * garmentRGBForLegs[0] + 0.587 * garmentRGBForLegs[1] + 0.114 * garmentRGBForLegs[2];
+  // Studio-lit black leggings are often lum 45-70; use a higher threshold when the garment itself isn't pitch black.
+  const blackLegLumMax = garmentLumForLegs > 85 ? 75 : 58;
+  const p25 = getPt(25), p26 = getPt(26);
+  const kneeY = (p25 && p26) ? Math.min(p25.y, p26.y) : (hipLineY + 35 * pxPerCm);
+  const nonLongCutoffY = (lengthStyle !== 'long') ? Math.min(kneeY - 5 * pxPerCm, hipLineY + 22 * pxPerCm) : H + 100;
 
   for (let y = 0; y < H; y++) {
     const belowHip = (y >= hipLineY);
@@ -1329,6 +1343,12 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
       if (alpha[idx] === 0) continue;
       const pIdx = idx * 4;
       const r = data[pIdx], g = data[pIdx + 1], b = data[pIdx + 2];
+
+      // A regular/cropped garment never reaches the knees/calves: clear everything below nonLongCutoffY
+      if (y >= nonLongCutoffY) {
+        alpha[idx] = 0;
+        continue;
+      }
 
       if (isGreen) {
         // Chroma key by HUE, not brightness: the green suit in shadow is dark green (G ~ 60-90),
@@ -1353,8 +1373,13 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
         // so start at the waist line for the black option.
         if (y >= waistLineY) {
           const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-          const satRange = Math.max(r, g, b) - Math.min(r, g, b);
-          if (lum < 45 && satRange < 25) {
+          const mn = Math.min(r, g, b), mx = Math.max(r, g, b);
+          const satRange = mx - mn;
+          if (lum < blackLegLumMax && satRange < 28) {
+            alpha[idx] = 0;
+            continue;
+          }
+          if (belowHip && !garmentIsWhite && mn > 165 && satRange < 25) {
             alpha[idx] = 0;
           }
         }
@@ -1379,6 +1404,72 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
       cuffSegs.push([{ x: wr.x - ux * 10 * pxPerCm, y: wr.y - uy * 10 * pxPerCm }, tip, Math.max(16, 4.8 * pxPerCm)]);
     }
     removeCuffSkin(alpha, data, W, H, cuffSegs, garmentRGB);
+
+    // Repair shallow hand-shaped notches on long-coat skirts when the mannequin's fingers
+    // overlap the outer edge of the coat below the cuff. Only runs when garment pixels exist
+    // below the fingertips (so short jackets/tops are untouched).
+    if (p11 && p12) {
+      const mRefX = (p11.x + p12.x) / 2;
+      for (const [wr, fing, isLeftSide] of [[p16, [p18, p20, p22], true], [p15, [p17, p19, p21], false]]) {
+        if (!wr) continue;
+        const dir = isLeftSide ? -1 : 1; // outward direction from torso center
+        const fPts = fing.filter(Boolean);
+        const maxFingY = fPts.length ? Math.max(...fPts.map(q => q.y)) : (wr.y + 8 * pxPerCm);
+        const yTop = Math.max(0, Math.round(wr.y + 1.5 * pxPerCm)); // start just below the sleeve cuff
+        const yBot = Math.min(H - 1, Math.round(maxFingY + 1.5 * pxPerCm));
+        if (yBot <= yTop + 4) continue;
+
+        // Find outer edge of coat skirt just below fingertips (yBot)
+        const maxScan = Math.round(Math.abs(wr.x - mRefX) + 5 * pxPerCm);
+        let xEdgeBot = null;
+        for (let step = 0; step <= maxScan; step++) {
+          const x = Math.round(mRefX + dir * step);
+          if (x < 0 || x >= W) break;
+          if (alpha[yBot * W + x] > 40) xEdgeBot = x;
+        }
+        // Check if coat skirt actually exists near the wrist x-range at yBot
+        if (xEdgeBot === null || Math.abs(xEdgeBot - mRefX) < Math.abs(wr.x - mRefX) * 0.55) continue;
+
+        // Below the cuff [yTop .. yBot]:
+        // 1) Erase any leftover hand/finger pixels outside xEdgeBot
+        // 2) Fill any transparent hand-notch inside [mRefX .. xEdgeBot]
+        const edgeDist = Math.abs(xEdgeBot - mRefX);
+        const outerEraseLimit = edgeDist + Math.round(6 * pxPerCm);
+        for (let y = yTop; y < yBot; y++) {
+          const rowOff = y * W;
+          for (let step = edgeDist + 2; step <= outerEraseLimit; step++) {
+            const x = Math.round(mRefX + dir * step);
+            if (x < 0 || x >= W) break;
+            alpha[rowOff + x] = 0;
+          }
+
+          let lastSolidX = null;
+          let gapStart = null;
+          for (let step = 0; step <= edgeDist; step++) {
+            const x = Math.round(mRefX + dir * step);
+            if (x < 0 || x >= W) break;
+            if (alpha[rowOff + x] > 40) {
+              if (gapStart === null) lastSolidX = x;
+            } else if (lastSolidX !== null && gapStart === null) {
+              gapStart = x;
+            }
+          }
+          if (gapStart !== null && lastSolidX !== null && Math.abs(xEdgeBot - gapStart) <= 4.5 * pxPerCm) {
+            const srcIdx = (rowOff + lastSolidX) * 4;
+            const sr = data[srcIdx], sg = data[srcIdx + 1], sb = data[srcIdx + 2];
+            for (let step = Math.abs(gapStart - mRefX); step <= edgeDist; step++) {
+              const x = Math.round(mRefX + dir * step);
+              if (x < 0 || x >= W) break;
+              const idx = rowOff + x;
+              alpha[idx] = 255;
+              data[idx * 4] = sr;
+              data[idx * 4 + 1] = sg;
+              data[idx * 4 + 2] = sb;
+            }
+          }
+        }
+      }
+    }
   }
 
   // Step 2f: Clean up:
@@ -1568,6 +1659,181 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
 }
 
 /**
+ * Automatically detects the garment's fitting anchors (collar, shoulders, armpits, hem, cuffs)
+ * from the cut-out garment silhouette + MediaPipe refPose landmarks.
+ */
+function autoDetectAnchorsFromCut(cutCanvas, rp, sleeveType = 'long') {
+  if (!cutCanvas || !rp || !rp.l11 || !rp.l12) return {};
+  const W = cutCanvas.width;
+  const H = cutCanvas.height;
+  const ctx = cutCanvas.getContext('2d');
+  const data = ctx.getImageData(0, 0, W, H).data;
+
+  const isGarment = (x, y) => {
+    const xi = Math.round(x);
+    const yi = Math.round(y);
+    if (xi < 0 || xi >= W || yi < 0 || yi >= H) return false;
+    return data[(yi * W + xi) * 4 + 3] > 40;
+  };
+
+  const l11 = rp.l11; // wearer's left (viewer's right)
+  const l12 = rp.l12; // wearer's right (viewer's left)
+  const l13 = rp.l13;
+  const l14 = rp.l14;
+  const l15 = rp.l15;
+  const l16 = rp.l16;
+  const l23 = rp.l23;
+  const l24 = rp.l24;
+
+  const MrefX = (l11.x + l12.x) / 2;
+  const MrefY = (l11.y + l12.y) / 2;
+  const shoulderSpan = Math.hypot(l11.x - l12.x, l11.y - l12.y) || W * 0.25;
+  const torsoH = (l23 && l24) ? Math.hypot((l23.x + l24.x) / 2 - MrefX, (l23.y + l24.y) / 2 - MrefY) : shoulderSpan * 1.3;
+
+  const out = {};
+
+  // 1. CollarL & CollarR: find top inner collar edges around MrefX
+  const collarTopY = Math.max(0, Math.round(MrefY - 0.22 * torsoH));
+  const collarBotY = Math.min(H - 1, Math.round(MrefY + 0.05 * torsoH));
+  const collarHalfSearch = Math.round(shoulderSpan * 0.42);
+  let collarL = null;
+  let collarR = null;
+  for (let x = Math.round(MrefX); x >= Math.max(0, Math.round(MrefX - collarHalfSearch)); x--) {
+    for (let y = collarTopY; y <= collarBotY; y++) {
+      if (isGarment(x, y)) {
+        if (!collarL || y < collarL[1]) collarL = [x, y];
+        break;
+      }
+    }
+  }
+  for (let x = Math.round(MrefX); x <= Math.min(W - 1, Math.round(MrefX + collarHalfSearch)); x++) {
+    for (let y = collarTopY; y <= collarBotY; y++) {
+      if (isGarment(x, y)) {
+        if (!collarR || y < collarR[1]) collarR = [x, y];
+        break;
+      }
+    }
+  }
+  if (collarL) out.collarL = collarL;
+  if (collarR) out.collarR = collarR;
+
+  // 2. ShoulderL (viewer's left, near l12) & ShoulderR (viewer's right, near l11)
+  const findOuterShoulder = (pt, dirX) => {
+    const sy = Math.round(pt.y);
+    let bestX = Math.round(pt.x);
+    const maxStep = Math.round(shoulderSpan * 0.45);
+    for (let step = 0; step <= maxStep; step++) {
+      const x = Math.round(pt.x + dirX * step);
+      if (isGarment(x, sy)) bestX = x;
+      else if (step > 8) break;
+    }
+    let topY = sy;
+    for (let y = sy; y >= Math.max(0, sy - Math.round(torsoH * 0.2)); y--) {
+      if (isGarment(bestX, y)) topY = y;
+      else break;
+    }
+    return [bestX, Math.round((sy + topY) / 2)];
+  };
+  out.shoulderL = findOuterShoulder(l12, -1);
+  out.shoulderR = findOuterShoulder(l11, 1);
+
+  // 3. ArmpitL & ArmpitR: scan outward from MrefX around ~30% down torso to find gap between torso and sleeve
+  const armpitScanY = Math.round(MrefY + 0.30 * torsoH);
+  const scanArmpit = (startX, endX, dir) => {
+    // Look for a transparent gap between torso and sleeve (and verify sleeve resumes after gap)
+    let seenTorso = false;
+    let lastTorsoX = startX;
+    let gapX = null;
+    const sh = dir < 0 ? l12 : l11;
+    for (let x = Math.round(startX); dir < 0 ? x >= endX : x <= endX; x += dir) {
+      if (isGarment(x, armpitScanY)) {
+        if (gapX !== null) {
+          // Sleeve resumed after gap! Return the inner armpit point (only if inside shoulder span)
+          if (Math.abs(gapX - MrefX) <= Math.abs(sh.x - MrefX) * 1.05) {
+            return [gapX, armpitScanY];
+          }
+          break;
+        }
+        seenTorso = true;
+        lastTorsoX = x;
+      } else if (seenTorso && gapX === null) {
+        gapX = lastTorsoX;
+      }
+    }
+    // No gap (closed underarm): use anatomical fallback at ~15% inward from shoulder
+    return [
+      Math.round(sh.x + (dir < 0 ? 1 : -1) * 0.15 * Math.abs(MrefX - sh.x)),
+      Math.round(sh.y + 0.34 * torsoH)
+    ];
+  };
+  out.armpitL = scanArmpit(MrefX, Math.max(0, Math.round(l12.x - shoulderSpan * 0.3)), -1);
+  out.armpitR = scanArmpit(MrefX, Math.min(W - 1, Math.round(l11.x + shoulderSpan * 0.3)), 1);
+
+  // 4. HemL & HemR: scan upward from bottom for lowest torso row
+  let hemY = -1;
+  const torsoHalf = Math.round(shoulderSpan * 0.55);
+  for (let y = H - 1; y > Math.round(MrefY + 0.35 * torsoH); y--) {
+    let count = 0;
+    for (let x = Math.round(MrefX - torsoHalf); x <= Math.round(MrefX + torsoHalf); x += 4) {
+      if (isGarment(x, y)) count++;
+    }
+    if (count >= 4) {
+      hemY = Math.max(0, y - 4);
+      break;
+    }
+  }
+  if (hemY > 0) {
+    let hemLx = Math.round(MrefX);
+    for (let x = Math.round(MrefX); x >= Math.max(0, Math.round(MrefX - shoulderSpan * 1.1)); x--) {
+      if (isGarment(x, hemY)) hemLx = x;
+      else if (Math.abs(x - MrefX) > shoulderSpan * 0.25) break;
+    }
+    let hemRx = Math.round(MrefX);
+    for (let x = Math.round(MrefX); x <= Math.min(W - 1, Math.round(MrefX + shoulderSpan * 1.1)); x++) {
+      if (isGarment(x, hemY)) hemRx = x;
+      else if (Math.abs(x - MrefX) > shoulderSpan * 0.25) break;
+    }
+    out.hemL = [hemLx, hemY];
+    out.hemR = [hemRx, hemY];
+  }
+
+  // 5. Cuffs (if not sleeveless)
+  if (sleeveType !== 'none') {
+    const scanCuff = (wrist, elbow, isViewerLeft) => {
+      if (!wrist) return null;
+      const ex = elbow ? elbow.x : wrist.x;
+      const ey = elbow ? elbow.y : wrist.y - 100;
+      const dx = wrist.x - ex;
+      const dy = wrist.y - ey;
+      const len = Math.hypot(dx, dy) || 1;
+      // Perpendicular unit vector
+      const nx = -dy / len;
+      const ny = dx / len;
+      const maxSpan = Math.round(shoulderSpan * 0.35);
+      let minT = 0, maxT = 0;
+      for (let t = -maxSpan; t <= maxSpan; t++) {
+        if (isGarment(wrist.x + nx * t, wrist.y + ny * t)) {
+          if (t < minT) minT = t;
+          if (t > maxT) maxT = t;
+        }
+      }
+      const pA = [Math.round(wrist.x + nx * minT), Math.round(wrist.y + ny * minT)];
+      const pB = [Math.round(wrist.x + nx * maxT), Math.round(wrist.y + ny * maxT)];
+      // Outer is further from MrefX
+      const distA = Math.abs(pA[0] - MrefX);
+      const distB = Math.abs(pB[0] - MrefX);
+      return distA >= distB ? { outer: pA, inner: pB } : { outer: pB, inner: pA };
+    };
+    const cuffL = scanCuff(l16, l14, true);
+    const cuffR = scanCuff(l15, l13, false);
+    if (cuffL) { out.cuffOuterL = cuffL.outer; out.cuffInnerL = cuffL.inner; }
+    if (cuffR) { out.cuffOuterR = cuffR.outer; out.cuffInnerR = cuffR.inner; }
+  }
+
+  return out;
+}
+
+/**
  * UI Event handler for cutting garment directly out of worn reference image
  */
 async function handleCutGarmentFromWorn() {
@@ -1600,7 +1866,8 @@ async function handleCutGarmentFromWorn() {
       mannequinLegs,
       garmentIsWhite,
       neckline,
-      sleeveType: document.getElementById('garment-sleeve-type')?.value || 'long'
+      sleeveType: document.getElementById('garment-sleeve-type')?.value || 'long',
+      lengthStyle: document.getElementById('garment-length-style')?.value || 'regular'
     });
 
     // Convert cutCanvas to PNG blob
@@ -1670,6 +1937,18 @@ async function handleCutGarmentFromWorn() {
       if (neckRaw) {
         state.neckFrontRaw = neckRaw;
         state.neckFront = { ...neckRaw };
+      }
+    }
+
+    // Auto-populate Card 3 fitting anchors from cut silhouette + refPose so every cut garment
+    // has accurate armpit, shoulder, collar, cuff, and hem landmarks without manual clicking.
+    if (basePose) {
+      const currentSleeveType = document.getElementById('garment-sleeve-type')?.value || 'long';
+      const detectedAnchors = autoDetectAnchorsFromCut(cutCanvas, basePose, currentSleeveType);
+      if (detectedAnchors && Object.keys(detectedAnchors).length >= 6) {
+        state.anchors = detectedAnchors;
+        state.currentPointIndex = getExpectedAnchorKeys().length;
+        updateAnchorPrompt();
       }
     }
 
@@ -2564,6 +2843,7 @@ async function handleSaveGarment() {
   const designFit = document.getElementById('garment-design-fit').value;
   const stretch = parseFloat(document.getElementById('garment-stretch').value) || 0.02;
   const sleeveType = document.getElementById('garment-sleeve-type').value;
+  const sleeveStyle = document.getElementById('garment-sleeve-style')?.value || 'set-in';
   const color = document.getElementById('garment-color').value;
   const sizeChart = document.getElementById('garment-chart-type').value;
 
@@ -2635,6 +2915,7 @@ async function handleSaveGarment() {
     designFit,
     stretch,
     sleeveType,
+    sleeveStyle,
     lengthStyle: document.getElementById('garment-length-style')?.value || 'regular',
     color,
     sizeChart,
@@ -2747,6 +3028,11 @@ async function loadGarmentIntoForm(item) {
   document.getElementById('garment-design-fit').value = item.designFit || 'regular';
   document.getElementById('garment-stretch').value = item.stretch ?? 0.05;
   document.getElementById('garment-sleeve-type').value = item.sleeveType || 'long';
+  const sleeveStyleEl = document.getElementById('garment-sleeve-style');
+  if (sleeveStyleEl) {
+    sleeveStyleEl.value = item.sleeveStyle || 'set-in';
+    sleeveStyleEl.disabled = (item.sleeveType && item.sleeveType !== 'long');
+  }
   document.getElementById('garment-color').value = item.color || '#161616';
   document.getElementById('garment-color-hex').textContent = item.color || '#161616';
   document.getElementById('garment-chart-type').value = item.sizeChart || 'estimated';

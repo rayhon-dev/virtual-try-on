@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Try-on Test Grid</title>
   <style>
-    :root { --ink:#0F172A; --soft:#475569; --line:#E2E8F0; --bg:#F8F9FA; --card:#fff; --bad:#D1344B; --good:#2E8B57; }
+    :root { --ink:#0F172A; --soft:#475569; --line:#E2E8F0; --bg:#F8F9FA; --card:#fff; --bad:#D1344B; --warn:#D97706; --good:#2E8B57; }
     * { box-sizing: border-box; }
     body { margin:0; font: 14px/1.45 system-ui, sans-serif; color:var(--ink); background:var(--bg); }
     header { padding:16px 20px; border-bottom:1px solid var(--line); background:var(--card); position:sticky; top:0; z-index:5; }
@@ -16,6 +16,7 @@
     legend { font-size:12px; color:var(--soft); padding:0 4px; }
     label.opt { display:block; white-space:nowrap; }
     button { height:36px; padding:0 16px; border-radius:8px; border:1px solid var(--ink); background:var(--ink); color:#fff; font-weight:600; cursor:pointer; }
+    button.ghost { background:#fff; color:var(--ink); }
     button:disabled { opacity:.5; cursor:default; }
     #status { margin-left:8px; }
     main { padding:16px 20px; overflow-x:auto; }
@@ -23,8 +24,19 @@
     th, td { border:1px solid var(--line); padding:6px; vertical-align:top; background:#fff; }
     th { font-size:12px; text-align:left; max-width:170px; }
     td img { display:block; width:160px; height:auto; cursor:zoom-in; }
+    .both-wrap { display:flex; gap:8px; align-items:flex-start; }
+    .both-col { flex:0 0 auto; }
+    .mode-tag { font-size:10px; font-weight:700; text-transform:uppercase; color:var(--soft); margin-bottom:2px; }
     .cap { font-size:11px; color:var(--soft); margin-top:4px; }
     .err { color:var(--bad); font-size:12px; width:160px; }
+    .metrics-tbl { width:100%; margin-top:4px; font-size:11px; border-collapse:collapse; }
+    .metrics-tbl td { border:none; border-top:1px solid #F1F5F9; padding:1px 3px; background:transparent; }
+    .m-good { color:var(--good); font-weight:600; }
+    .m-warn { color:var(--warn); font-weight:600; }
+    .m-bad { color:var(--bad); font-weight:700; }
+    #summary-wrap { margin-top:24px; }
+    #summary-wrap h2 { font-size:15px; margin:0 0 8px; }
+    .sum-tbl th, .sum-tbl td { font-size:12px; padding:5px 8px; white-space:nowrap; }
     #frames { position:fixed; left:-10000px; top:0; width:900px; height:1300px; }
     #lightbox { position:fixed; inset:0; background:rgba(15,23,42,.85); display:none; align-items:center; justify-content:center; z-index:10; cursor:zoom-out; }
     #lightbox img { max-height:94vh; max-width:94vw; }
@@ -45,13 +57,28 @@
         <label class="opt"><input type="radio" name="size" value="L"> L</label>
         <label class="opt"><input type="radio" name="size" value="XL"> XL</label>
       </fieldset>
+      <fieldset><legend>Fit mode (?fit=)</legend>
+        <label class="opt"><input type="radio" name="fit" value="old" checked> Old (default)</label>
+        <label class="opt"><input type="radio" name="fit" value="mls"> MLS</label>
+        <label class="opt"><input type="radio" name="fit" value="both"> Both (old vs mls)</label>
+      </fieldset>
       <fieldset><legend>Display</legend>
         <label class="opt"><input type="checkbox" id="fit-map-toggle"> Fit map</label>
       </fieldset>
-      <div><button id="run-btn" type="button">Render grid</button><span id="status" class="muted"></span></div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <button id="run-btn" type="button">Render grid</button>
+        <button id="copy-metrics-btn" type="button" class="ghost" disabled>Copy metrics JSON</button>
+        <span id="status" class="muted"></span>
+      </div>
     </div>
   </header>
-  <main><table id="grid"></table></main>
+  <main>
+    <table id="grid"></table>
+    <div id="summary-wrap" hidden>
+      <h2>Alignment Metrics Summary (cm — green &le; 1.5, amber &le; 3.0, red &gt; 3.0)</h2>
+      <table id="summary-table" class="sum-tbl"></table>
+    </div>
+  </main>
   <div id="frames" aria-hidden="true"></div>
   <div id="lightbox"><img alt="Enlarged render"></div>
 
@@ -59,7 +86,14 @@
     import { listCustomGarments } from '../js/core/garmentStore.js';
 
     const $ = (s) => document.querySelector(s);
+    const urlFit = new URLSearchParams(window.location.search).get('fit');
+    if (urlFit && ['old', 'mls', 'both'].includes(urlFit)) {
+      const r = document.querySelector(`input[name=fit][value="${urlFit}"]`);
+      if (r) r.checked = true;
+    }
+
     let avatars = [], garments = [];
+    let collectedMetrics = []; // [{ avatarId, garmentId, mode, size, metrics }]
 
     async function loadLists() {
       try { avatars = (await (await fetch('fixtures/avatars.json', { cache: 'no-store' })).json()).avatars || []; } catch (_) { avatars = []; }
@@ -76,12 +110,38 @@
         `<label class="opt"><input type="checkbox" data-g="${i}" checked> ${g.name || g.id} · ${g.gender || 'unisex'}${g.renderMode === 'template' ? '' : ' (warp)'}</label>`).join(''));
     }
 
-    function renderOne(avatar, garmentIds, size, run) {
+    function metricClass(v) {
+      if (v == null || Number.isNaN(v)) return 'muted';
+      if (v <= 1.5) return 'm-good';
+      if (v <= 3.0) return 'm-warn';
+      return 'm-bad';
+    }
+
+    function fmtMetric(v) {
+      return (v == null || Number.isNaN(v)) ? '—' : `${v.toFixed(1)} cm`;
+    }
+
+    function renderMetricsHtml(m) {
+      if (!m) return '';
+      const rows = [
+        ['Shoulder', m.shoulderSilhouetteErr],
+        ['Sleeve flare', m.sleeveFlare],
+        ['Sleeve gap', m.sleeveGapCm],
+        ['Cuff', m.cuffToTarget],
+        ['Neck', m.neckCentreErr],
+        ['Collar rise', m.collarRiseCm],
+        ['Hem', m.hemErr]
+      ];
+      return `<table class="metrics-tbl">${rows.map(([lbl, v]) =>
+        `<tr><td>${lbl}</td><td class="${metricClass(v)}" style="text-align:right">${fmtMetric(v)}</td></tr>`
+      ).join('')}</table>${m.fallbackUsed ? `<div class="cap" style="color:var(--warn)">MLS fallback: ${m.fallbackReason || 'unknown'}</div>` : ''}`;
+    }
+
+    function renderOne(avatar, garmentIds, size, fitMode, run) {
       return new Promise((resolve) => {
         const fitMap = $('#fit-map-toggle')?.checked ? '1' : '0';
         const p = new URLSearchParams({ grid: '1', run, avatar: avatar.image, gender: avatar.gender || 'female',
-          h: avatar.h, garments: garmentIds.join(','), size, fitMap });
-        // Only measurements written in avatars.json are sent; missing ones are estimated from the photo.
+          h: avatar.h, garments: garmentIds.join(','), size, fitMap, fit: fitMode });
         for (const k of ['chest', 'waist', 'hip', 'shoulder', 'armLength', 'torsoLength']) {
           if (avatar[k] > 0) p.set(k, avatar[k]);
         }
@@ -90,46 +150,112 @@
         const onMsg = (e) => {
           const d = e.data;
           if (!d || d.source !== 'tryon-grid' || d.run !== run) return;
-          if (d.type === 'grid-shot') fillCell(avatar.id, d);
+          if (d.type === 'grid-shot') fillCell(avatar.id, fitMode, d);
           if (d.type === 'grid-done' || d.type === 'grid-error') {
-            if (d.type === 'grid-error') garmentIds.forEach((id) => fillCell(avatar.id, { garment: id, error: d.error }));
+            if (d.type === 'grid-error') garmentIds.forEach((id) => fillCell(avatar.id, fitMode, { garment: id, error: d.error }));
             window.removeEventListener('message', onMsg);
             frame.remove();
             resolve();
           }
         };
         window.addEventListener('message', onMsg);
-        frame.src = '../dressing.html?' + p.toString();
+        frame.src = '../' + (new URLSearchParams(location.search).get('page') || 'dressing.html') + '?' + p.toString(); // ?page=dressing.prev.html compares an older copy
         $('#frames').appendChild(frame);
       });
     }
 
-    function fillCell(avatarId, d) {
+    function fillCell(avatarId, fitMode, d) {
       const td = document.getElementById(`c-${avatarId}-${d.garment}`);
       if (!td) return;
-      if (d.error) { td.innerHTML = `<div class="err">${d.error}</div>`; return; }
+      if (d.error) {
+        td.innerHTML = `<div class="err">${d.error}</div>`;
+        return;
+      }
+      if (d.metrics) {
+        collectedMetrics.push({ avatarId, garmentId: d.garment, mode: fitMode, size: d.size, metrics: d.metrics });
+      }
       const verdictPart = d.verdict ? ` · ${d.verdict}` : '';
       const scorePart = d.score != null ? ` · ${Math.round(d.score)}/100` : '';
-      td.innerHTML = `<img src="${d.image}" alt="${avatarId} wearing ${d.garment}">
-        <div class="cap">${d.size}${verdictPart}${scorePart}</div>`;
+      const block = `<div class="both-col">
+        <div class="mode-tag">${fitMode}</div>
+        <img src="${d.image}" alt="${avatarId} wearing ${d.garment} (${fitMode})">
+        <div class="cap">${d.size}${verdictPart}${scorePart}</div>
+        ${renderMetricsHtml(d.metrics)}
+      </div>`;
+
+      let wrap = td.querySelector('.both-wrap');
+      if (!wrap) {
+        td.innerHTML = '<div class="both-wrap"></div>';
+        wrap = td.querySelector('.both-wrap');
+      }
+      wrap.insertAdjacentHTML('beforeend', block);
+    }
+
+    function buildSummary(gsel, modes) {
+      const wrap = $('#summary-wrap');
+      const tbl = $('#summary-table');
+      if (!collectedMetrics.length) { wrap.hidden = true; return; }
+      wrap.hidden = false;
+
+      const metricKeys = ['shoulderSilhouetteErr', 'sleeveFlare', 'sleeveGapCm', 'cuffToTarget', 'neckCentreErr', 'collarRiseCm', 'hemErr'];
+      const labels = { shoulderSilhouetteErr: 'Shoulder', sleeveFlare: 'Sleeve flare', sleeveGapCm: 'Sleeve gap', cuffToTarget: 'Cuff', neckCentreErr: 'Neck', collarRiseCm: 'Collar rise', hemErr: 'Hem' };
+      const headers = ['Garment', 'Mode', ...metricKeys.map(k => `${labels[k]} (mean / max)`)];
+      const rows = [];
+
+      for (const g of gsel) {
+        for (const mode of modes) {
+          const items = collectedMetrics.filter(x => x.garmentId === g.id && x.mode === mode);
+          if (!items.length) continue;
+          const cells = metricKeys.map(k => {
+            const vals = items.map(x => x.metrics?.[k]).filter(v => typeof v === 'number' && !Number.isNaN(v));
+            if (!vals.length) return '<td class="muted">—</td>';
+            const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+            const max = Math.max(...vals);
+            return `<td class="${metricClass(mean)}">${mean.toFixed(2)} / ${max.toFixed(2)}</td>`;
+          }).join('');
+          rows.push(`<tr><td>${g.name || g.id}</td><td>${mode.toUpperCase()}</td>${cells}</tr>`);
+        }
+      }
+      tbl.innerHTML = `<thead><tr>${headers.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody>`;
     }
 
     async function run() {
       const sel = [...document.querySelectorAll('[data-a]:checked')].map((c) => avatars[+c.dataset.a]);
       const gsel = [...document.querySelectorAll('[data-g]:checked')].map((c) => garments[+c.dataset.g]);
       const size = document.querySelector('input[name=size]:checked').value;
+      const fitSel = document.querySelector('input[name=fit]:checked').value;
+      const modes = fitSel === 'both' ? ['old', 'mls'] : [fitSel];
       if (!sel.length || !gsel.length) return;
+
+      collectedMetrics = [];
+      $('#copy-metrics-btn').disabled = true;
+      $('#summary-wrap').hidden = true;
+
       $('#grid').innerHTML = `<tr><th>Avatar \\ Garment</th>${gsel.map((g) => `<th>${g.name || g.id}</th>`).join('')}</tr>` +
         sel.map((a) => `<tr><th>${a.label || a.id}<div class="muted">${a.gender}, ${a.h} cm, chest ${a.chest}</div></th>` +
           gsel.map((g) => `<td id="c-${a.id}-${g.id}"><div class="muted">waiting…</div></td>`).join('') + '</tr>').join('');
       $('#run-btn').disabled = true;
-      for (let i = 0; i < sel.length; i++) {            // one avatar at a time (MediaPipe is heavy)
-        $('#status').textContent = `Rendering avatar ${i + 1} of ${sel.length}…`;
-        await renderOne(sel[i], gsel.map((g) => g.id), size, `${Date.now()}-${i}`);
+
+      for (let i = 0; i < sel.length; i++) {
+        for (const mode of modes) {
+          $('#status').textContent = `Rendering avatar ${i + 1} of ${sel.length} (${mode.toUpperCase()})…`;
+          await renderOne(sel[i], gsel.map((g) => g.id), size, mode, `${Date.now()}-${i}-${mode}`);
+        }
       }
+      buildSummary(gsel, modes);
+      $('#copy-metrics-btn').disabled = collectedMetrics.length === 0;
       $('#status').textContent = 'Done.';
       $('#run-btn').disabled = false;
     }
+
+    $('#copy-metrics-btn').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(collectedMetrics, null, 2));
+        $('#status').textContent = 'Metrics JSON copied!';
+      } catch (e) {
+        $('#status').textContent = 'Copy failed (clipboard blocked).';
+      }
+    });
 
     $('#run-btn').addEventListener('click', run);
     $('#grid').addEventListener('click', (e) => {

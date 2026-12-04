@@ -7,11 +7,16 @@ import { loadFitRules } from '../core/data.js';
 import { isEstimated } from '../ui/catalogPanel.js';
 import { cleanGarmentImage } from '../core/garmentImage.js';
 import { listCustomGarments } from '../core/garmentStore.js';
+import { mlsWarp, hasFlippedTriangles } from '../core/mlsWarp.js';
+import { sleeveFlare, sleeveFlareFromEdgePoints, sleeveTipY, neckCentre, hemY, silhouetteHalfWidthCm } from '../core/fitMetrics.js';
 import { FilesetResolver, PoseLandmarker } from '../../lib/mediapipe/vision_bundle.mjs';
 
 // ?grid=1: render-only mode used by tests/tryon-grid.html. It renders a test avatar with every
 // requested garment and posts the images to the parent page. It NEVER saves the avatar or body.
 const GRID_MODE = new URLSearchParams(window.location.search).get('grid') === '1';
+// ?fit=mls enables Moving Least Squares control-point fitting (default OFF: old path unchanged).
+const FIT_MODE_PARAM = new URLSearchParams(window.location.search).get('fit');
+const isMlsEnabled = (garment) => FIT_MODE_PARAM === 'mls' || garment?.fitMode === 'mls';
 // In grid mode the body comes from the URL, not from localStorage.
 function loadBody() {
   return (typeof state !== 'undefined' && state.bodyOverride) || loadStoredBody();
@@ -377,8 +382,10 @@ async function runGridMode() {
         verdict = vInfo.verdictLabel;
       } catch (_) { if (size === 'best') size = 'M'; }
       state.wornItems = [{ garment: g, size, preference: q.get('pref') || g.designFit || 'regular' }];
+      state.activeWarpData = null;
       await renderStage();
-      post({ type: 'grid-shot', garment: id, size, score, verdict, image: canvas.toDataURL('image/jpeg', 0.85) });
+      const metrics = state.activeWarpData ? computeFitMetrics(state.activeWarpData, g, size, state.avatar) : null;
+      post({ type: 'grid-shot', garment: id, size, score, verdict, metrics, image: canvas.toDataURL('image/jpeg', 0.85) });
     }
     post({ type: 'grid-done' });
   } catch (err) {
@@ -2433,6 +2440,331 @@ function drawTexturedTriangle(ctx, img, s0, s1, s2, d0, d1, d2) {
 // --- Phase 4A & 4B: "Template Fit" render mode for AI-standardized garments ---
 
 /**
+ * Measure the user's neck width (in canvas px) from avatar.personMask at neck level,
+ * falling back to 12 cm if mask is unavailable.
+ */
+function getUserNeckWidthPx(avatar, canvasPxPerCm, ratio, centerShiftX, centerShiftY, Muser) {
+  const fallback = 12 * canvasPxPerCm;
+  if (!avatar?.personMask || !avatar?.landmarks?.[9] || !Muser) return fallback;
+  const mask = avatar.personMask;
+  const mw = mask.width, mh = mask.height;
+  if (!mw || !mh) return fallback;
+  const mouthY = avatar.landmarks[9].y * (avatar.imageHeightPx || mh) * ratio + centerShiftY;
+  const neckYCanvas = (mouthY + Muser.y) / 2;
+  const my = Math.max(0, Math.min(mh - 1, Math.round((neckYCanvas - centerShiftY) / (ratio || 1) * (mh / (avatar.imageHeightPx || mh)))));
+  const cx = Math.max(0, Math.min(mw - 1, Math.round((Muser.x - centerShiftX) / (ratio || 1) * (mw / (avatar.imageWidthPx || mw)))));
+  const isFg = (x, y) => {
+    const v = mask.data ? mask.data[y * mw + x] : 0;
+    return v > 127;
+  };
+  let xl = cx, xr = cx;
+  const maxHalf = Math.round(12 * (avatar.pxPerCm || 5));
+  for (let dx = 0; dx <= maxHalf; dx++) {
+    if (cx - dx >= 0 && isFg(cx - dx, my)) xl = cx - dx;
+    else if (dx > 2) break;
+  }
+  for (let dx = 0; dx <= maxHalf; dx++) {
+    if (cx + dx < mw && isFg(cx + dx, my)) xr = cx + dx;
+    else if (dx > 2) break;
+  }
+  const wPx = (xr - xl) * ((avatar.imageWidthPx || mw) / mw) * ratio;
+  return (wPx >= 6 * canvasPxPerCm && wPx <= 22 * canvasPxPerCm) ? wPx : fallback;
+}
+
+/**
+ * Shared target-point calculator used by BOTH Phase 13A metrics and Phase 13B MLS control points.
+ * Returns expected body-space targets (in canvas px) for shoulder seams, cuffs, neck, and hem.
+ */
+function computeExpectedTargets(garment, size, avatar, canvasPxPerCm, u11, u12, u13, u14, u15, u16, Muser) {
+  const body = loadBody();
+  const measurements = body?.measurements || {};
+  const chartSize = garment.sizes?.[size] || garment.sizes?.[garment.refSize || 'M'] || {};
+
+  const userShoulderCm = measurements.shoulder || avatar?.shoulderCm || 40;
+  const garmentShoulderCm = chartSize.shoulder || userShoulderCm;
+  const isDrop = garment.sleeveStyle === 'drop';
+  const shoulderOffsetCm = isDrop
+    ? Math.max(-6, Math.min(6, 0.5 * (garmentShoulderCm - userShoulderCm))) // capped: a small body in a big jacket must not get wings
+    : Math.max(0, Math.min(3, 0.5 * Math.max(0, garmentShoulderCm - userShoulderCm)));
+
+  const sdx = u11.x - u12.x;
+  const sdy = u11.y - u12.y;
+  const sLen = Math.hypot(sdx, sdy) || 1;
+  const sux = sdx / sLen;
+  const suy = sdy / sLen;
+
+  const targetShoulderL = {
+    x: u12.x - sux * shoulderOffsetCm * canvasPxPerCm,
+    y: u12.y - suy * shoulderOffsetCm * canvasPxPerCm
+  };
+  const targetShoulderR = {
+    x: u11.x + sux * shoulderOffsetCm * canvasPxPerCm,
+    y: u11.y + suy * shoulderOffsetCm * canvasPxPerCm
+  };
+
+  // Point along arm chain (shoulder -> elbow -> wrist, extended past wrist along forearm)
+  const armChainPoint = (sh, el, wr, distPx) => {
+    if (!sh || !wr) return null;
+    const e = el || { x: (sh.x + wr.x) / 2, y: (sh.y + wr.y) / 2 };
+    const u1x = e.x - sh.x, u1y = e.y - sh.y;
+    const l1 = Math.hypot(u1x, u1y) || 1;
+    if (distPx <= l1) {
+      return { x: sh.x + (u1x / l1) * distPx, y: sh.y + (u1y / l1) * distPx };
+    }
+    const u2x = wr.x - e.x, u2y = wr.y - e.y;
+    const l2 = Math.hypot(u2x, u2y) || 1;
+    return { x: e.x + (u2x / l2) * (distPx - l1), y: e.y + (u2y / l2) * (distPx - l1) };
+  };
+
+  const sleeveCm = chartSize.sleeve || 60;
+  const sleeveDistPx = sleeveCm * canvasPxPerCm;
+  const targetCuffL = armChainPoint(targetShoulderL, u14, u16, sleeveDistPx);
+  const targetCuffR = armChainPoint(targetShoulderR, u13, u15, sleeveDistPx);
+
+  const lengthCm = chartSize.length || 60;
+  const targetHemY = Muser.y + lengthCm * canvasPxPerCm;
+
+  return {
+    targetShoulderL,
+    targetShoulderR,
+    targetCuffL,
+    targetCuffR,
+    targetHemY,
+    shoulderOffsetCm
+  };
+}
+
+/**
+ * Phase 13A: Numeric alignment metrics in cm (shoulderSeamErr, cuffErr, neckErr, hemErr).
+ */
+function computeFitMetrics(warpData, garment, size, avatar) {
+  // Phase 14: measured on the RENDERED garment layer (its alpha), not on the control points the warp was
+  // built from, so the numbers cannot confirm themselves. Geometry lives in js/core/fitMetrics.js (Node-tested).
+  const gc = warpData?.renderedGarment;
+  if (!gc || !warpData.u11 || !warpData.u12) return null;
+  const pxCm = warpData.canvasPxPerCm || 1;
+  const W = gc.width, H = gc.height;
+  const data = gc.getContext('2d').getImageData(0, 0, W, H).data;
+  const alpha = new Uint8Array(W * H);
+  for (let i = 0; i < alpha.length; i++) alpha[i] = data[i * 4 + 3];
+
+  const midX = warpData.midShoulderX, midY = warpData.midShoulderY;
+  const targets = computeExpectedTargets(
+    garment, size, avatar, pxCm,
+    warpData.u11, warpData.u12, warpData.u13, warpData.u14, warpData.u15, warpData.u16,
+    { x: midX, y: midY }
+  );
+  const round2 = (v) => (v == null || !Number.isFinite(v)) ? null : +v.toFixed(2);
+  const maxOf = (a, b) => (a == null ? b : (b == null ? a : Math.max(a, b)));
+
+  // Shoulder: half-width of the garment silhouette 2 cm below the shoulder line vs the expected half-width
+  // (user's outer shoulder half-width + the offset the size chart implies). The sleeve cap adds a small
+  // constant bias, the same for OLD and MLS, so compare the two modes rather than the absolute value.
+  const body = loadBody();
+  const userShoulderCm = body?.measurements?.shoulder || avatar?.shoulderCm || null;
+  const rowY = (warpData.u11.y + warpData.u12.y) / 2 + 2 * pxCm;
+  const half = silhouetteHalfWidthCm(alpha, W, rowY, pxCm);
+  const shoulderSilhouetteErr = (half != null && userShoulderCm)
+    ? round2(Math.abs(half - (userShoulderCm / 2 + targets.shoulderOffsetCm))) : null;
+
+  // Sleeve: flare (spreading away from the arm toward the cuff) and cuff end vs the size-chart target.
+  let flare = null, cuffToTarget = null, sleeveGap = null; // sleeveGap = outer sleeve edge to arm axis near the cuff (cm): large = wings
+  if ((garment.sleeveType || 'long') === 'long') {
+    const sides = [
+      { sh: warpData.u12, el: warpData.u14, wr: warpData.u16, target: targets.targetCuffL },
+      { sh: warpData.u11, el: warpData.u13, wr: warpData.u15, target: targets.targetCuffR }
+    ];
+    for (const sd of sides) {
+      if (!sd.sh || !sd.wr) continue;
+      const el = sd.el || { x: (sd.sh.x + sd.wr.x) / 2, y: (sd.sh.y + sd.wr.y) / 2 };
+      const outward = sd.sh.x >= midX ? 1 : -1;
+      const f = sleeveFlare(alpha, W, H, sd.sh, el, sd.wr, pxCm, outward);
+      if (f) { flare = maxOf(flare, f.flare); sleeveGap = maxOf(sleeveGap, f.dLast); }
+      const tipY = sleeveTipY(alpha, W, H, sd.wr, pxCm);
+      if (tipY != null && sd.target) cuffToTarget = maxOf(cuffToTarget, Math.abs(tipY - sd.target.y) / pxCm);
+    }
+  }
+
+  // Neck: centre of the collar opening vs the neck centre line.
+  const neck = neckCentre(alpha, W, H, midX, midY, pxCm);
+
+  // Collar height: topmost garment pixel near the neck vs the mouth line. A collar should stay below the chin;
+  // collarRiseCm > 0 means it covers the chin (Phase 13 MLS did this). Independent of the opening centre above.
+  let collarRiseCm = null;
+  if (warpData.mouthY != null) {
+    const xa = Math.max(0, Math.round(midX - 7 * pxCm)), xb = Math.min(W - 1, Math.round(midX + 7 * pxCm));
+    const ya = Math.max(0, Math.round(warpData.mouthY - 15 * pxCm)), yb = Math.min(H - 1, Math.round(midY + 3 * pxCm));
+    let topY = null;
+    for (let y = ya; y <= yb && topY == null; y++) for (let x = xa; x <= xb; x++) if (alpha[y * W + x] >= 128) { topY = y; break; }
+    if (topY != null) collarRiseCm = Math.max(0, ((warpData.mouthY + 1.5 * pxCm) - topY) / pxCm);
+  }
+
+  // Hem: lowest garment row in the centre columns vs the hem the size chart implies (signed value kept too).
+  let hemErr = null, hemDeltaCm = null;
+  if (garment.lengthStyle !== 'long') {
+    const hy = hemY(alpha, W, H, midX, midY, pxCm);
+    if (hy != null) {
+      hemDeltaCm = round2((hy - targets.targetHemY) / pxCm);
+      hemErr = round2(Math.abs(hy - targets.targetHemY) / pxCm);
+    }
+  }
+
+  return {
+    shoulderSilhouetteErr,
+    sleeveFlare: round2(flare),
+    sleeveGapCm: round2(sleeveGap),
+    cuffToTarget: round2(cuffToTarget),
+    neckCentreErr: neck ? round2(neck.centreErrCm) : null,
+    collarRiseCm: round2(collarRiseCm),
+    neckMode: neck ? neck.mode : null,
+    hemErr,
+    hemDeltaCm,
+    fallbackUsed: Boolean(warpData.mlsFallback),
+    fallbackReason: warpData.mlsFallbackReason || null
+  };
+}
+
+/**
+ * Phase 14 flare guard: before rendering, compare how far the sleeve's outer edge spreads away from the user's
+ * arm under MLS and under the old warp (same source points along shoulder seam -> outer cuff corner).
+ * Returns a reason string when MLS spreads the sleeve more than the old path by over 1 cm, else null.
+ */
+function mlsSleeveFlareExcess(warpData) {
+  const g = warpData.garment, an = warpData.anchors;
+  if (!an || (g.sleeveType || 'long') !== 'long' || !warpData.oldWarpPoint) return null;
+  const pxCm = warpData.canvasPxPerCm || 1;
+  const sides = [
+    { sh: an.shoulderL, cuff: an.cuffOuterL, c: [warpData.u12, warpData.u14, warpData.u16], n: 'L' },
+    { sh: an.shoulderR, cuff: an.cuffOuterR, c: [warpData.u11, warpData.u13, warpData.u15], n: 'R' }
+  ];
+  for (const sd of sides) {
+    if (!sd.sh || !sd.cuff || !sd.c[0] || !sd.c[2]) continue;
+    const el = sd.c[1] || { x: (sd.c[0].x + sd.c[2].x) / 2, y: (sd.c[0].y + sd.c[2].y) / 2 };
+    const outward = sd.c[0].x >= warpData.midShoulderX ? 1 : -1;
+    const ptsNew = [], ptsOld = [];
+    for (const t of [0.25, 0.5, 0.75, 1.0]) {
+      const src = { x: sd.sh[0] + t * (sd.cuff[0] - sd.sh[0]), y: sd.sh[1] + t * (sd.cuff[1] - sd.sh[1]) };
+      ptsNew.push(mlsWarp(warpData.mlsControlSrc, warpData.mlsControlDst, src));
+      ptsOld.push(warpData.oldWarpPoint(src.x, src.y));
+    }
+    const fNew = sleeveFlareFromEdgePoints(ptsNew, sd.c[0], el, sd.c[2], pxCm, outward);
+    const fOld = sleeveFlareFromEdgePoints(ptsOld, sd.c[0], el, sd.c[2], pxCm, outward);
+    // only a POSITIVE spread counts (a sleeve that tapers toward the cuff has negative flare and is fine)
+    if (fNew != null && fOld != null && fNew > 1.0 && fNew > fOld + 1.0) {
+      return `sleeve flare ${sd.n}: MLS ${fNew.toFixed(1)} cm vs old ${fOld.toFixed(1)} cm`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Phase 13B: Build control point pairs (garment image px -> canvas px) for MLS deformation,
+ * respecting attachment vs. size-driven groups, category rules, and the 4 cm safety clamp.
+ */
+function buildMlsControlPoints(params) {
+  const {
+    garment, size, avatar, anchors, rp, oldWarpPoint,
+    canvasPxPerCm, ratio, centerShiftX, centerShiftY,
+    u11, u12, u13, u14, u15, u16, Muser, Mref, Sref, Tref,
+    targetChestWidth, targetHemWidth, targetLength, destHemY
+  } = params;
+
+  const targets = computeExpectedTargets(garment, size, avatar, canvasPxPerCm, u11, u12, u13, u14, u15, u16, Muser);
+  const controlSrc = [];
+  const controlDst = [];
+  const clampLogs = [];
+  const maxDeltaPx = 4.0 * canvasPxPerCm;
+
+  const addPoint = (label, srcPt, dstPt, weight) => {
+    if (!srcPt || !dstPt || !Number.isFinite(srcPt.x) || !Number.isFinite(dstPt.x)) return;
+    const oldPt = oldWarpPoint(srcPt.x, srcPt.y);
+    const dx = dstPt.x - oldPt.x;
+    const dy = dstPt.y - oldPt.y;
+    const dist = Math.hypot(dx, dy);
+    let finalDst = { x: dstPt.x, y: dstPt.y };
+    if (dist > maxDeltaPx && dist > 1e-6) {
+      finalDst = {
+        x: oldPt.x + (dx / dist) * maxDeltaPx,
+        y: oldPt.y + (dy / dist) * maxDeltaPx
+      };
+      clampLogs.push(`${label}: ${(dist / canvasPxPerCm).toFixed(1)}cm -> 4.0cm`);
+    }
+    controlSrc.push({ x: srcPt.x, y: srcPt.y, weight });
+    controlDst.push(finalDst);
+  };
+
+  // Collar (Phase 14 fix): the collar tips are HELD where the old warp puts them, and only the collar centre is
+  // aligned to the neck centre line. Phase 13 pulled the tips toward (neck width + ease); on every collared
+  // garment this squeezed the collar and pushed it up to the chin (browser check, collar crops OLD vs MLS).
+  // The old path already centres the collar within 1 cm, so no neck-width targeting is needed.
+  if (anchors?.collarL && anchors?.collarR) {
+    const colL = { x: anchors.collarL[0], y: anchors.collarL[1] };
+    const colR = { x: anchors.collarR[0], y: anchors.collarR[1] };
+    addPoint('collarL', colL, oldWarpPoint(colL.x, colL.y), 3.0);
+    addPoint('collarR', colR, oldWarpPoint(colR.x, colR.y), 3.0);
+  }
+  const srcCollarCtr = garment.neckFront
+    ? { x: garment.neckFront.x, y: garment.neckFront.y }
+    : { x: Mref.x, y: Mref.y };
+  const oldColCtr = oldWarpPoint(srcCollarCtr.x, srcCollarCtr.y);
+  addPoint('collarCentre', srcCollarCtr, { x: Muser.x, y: oldColCtr.y }, 4.0);
+
+  // Shoulders: attachment for set-in, size-driven for drop
+  const isDrop = garment.sleeveStyle === 'drop';
+  const shWeight = isDrop ? 2.0 : 4.0;
+  const srcShL = anchors?.shoulderL ? { x: anchors.shoulderL[0], y: anchors.shoulderL[1] } : rp.l12;
+  const srcShR = anchors?.shoulderR ? { x: anchors.shoulderR[0], y: anchors.shoulderR[1] } : rp.l11;
+  addPoint('shoulderL', srcShL, targets.targetShoulderL, shWeight);
+  addPoint('shoulderR', srcShR, targets.targetShoulderR, shWeight);
+
+  // Armpits (attachment)
+  const srcArmL = anchors?.armpitL ? { x: anchors.armpitL[0], y: anchors.armpitL[1] } : { x: rp.l12.x + 0.15 * (Mref.x - rp.l12.x), y: rp.l12.y + 0.35 * Tref };
+  const srcArmR = anchors?.armpitR ? { x: anchors.armpitR[0], y: anchors.armpitR[1] } : { x: rp.l11.x - 0.15 * (rp.l11.x - Mref.x), y: rp.l11.y + 0.35 * Tref };
+  addPoint('armpitL', srcArmL, oldWarpPoint(srcArmL.x, srcArmL.y), 4.0);
+  addPoint('armpitR', srcArmR, oldWarpPoint(srcArmR.x, srcArmR.y), 4.0);
+
+  // 2. SIZE-DRIVEN points (chest, hem, elbows, cuffs)
+  const chestV = Mref.y + 0.35 * Tref;
+  const chestSrcHalfW = Math.max(20, Math.abs(srcArmL.x - Mref.x));
+  addPoint('chestL', { x: Mref.x - chestSrcHalfW, y: chestV }, { x: Muser.x - 0.5 * targetChestWidth, y: Muser.y + 0.35 * targetLength }, 2.0);
+  addPoint('chestR', { x: Mref.x + chestSrcHalfW, y: chestV }, { x: Muser.x + 0.5 * targetChestWidth, y: Muser.y + 0.35 * targetLength }, 2.0);
+
+  if (anchors?.hemL && anchors?.hemR) {
+    addPoint('hemL', { x: anchors.hemL[0], y: anchors.hemL[1] }, { x: Muser.x - 0.5 * targetHemWidth, y: destHemY }, 2.0);
+    addPoint('hemR', { x: anchors.hemR[0], y: anchors.hemR[1] }, { x: Muser.x + 0.5 * targetHemWidth, y: destHemY }, 2.0);
+  }
+
+  // Sleeves (only for long sleeves; short/none have no cuff control points)
+  if ((garment.sleeveType || 'long') === 'long') {
+    if (rp.l14 && u14) addPoint('elbowL', rp.l14, u14, 2.5);
+    if (rp.l13 && u13) addPoint('elbowR', rp.l13, u13, 2.5);
+
+    const srcCuffL = (anchors?.cuffOuterL && anchors?.cuffInnerL)
+      ? { x: (anchors.cuffOuterL[0] + anchors.cuffInnerL[0]) / 2, y: (anchors.cuffOuterL[1] + anchors.cuffInnerL[1]) / 2 }
+      : rp.l16;
+    const srcCuffR = (anchors?.cuffOuterR && anchors?.cuffInnerR)
+      ? { x: (anchors.cuffOuterR[0] + anchors.cuffInnerR[0]) / 2, y: (anchors.cuffOuterR[1] + anchors.cuffInnerR[1]) / 2 }
+      : rp.l15;
+    if (srcCuffL && targets.targetCuffL) addPoint('cuffL', srcCuffL, targets.targetCuffL, 2.5);
+    if (srcCuffR && targets.targetCuffR) addPoint('cuffR', srcCuffR, targets.targetCuffR, 2.5);
+
+    // Phase 14: points along the sleeve axis (mid upper arm, mid forearm) tied to the USER's arm chain, so the
+    // sleeve follows the arm instead of spreading out between the shoulder seam and the cuff.
+    const mid = (a, b) => (a && b) ? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } : null;
+    addPoint('upperArmL', mid(rp.l12, rp.l14), mid(targets.targetShoulderL, u14), 3.0);
+    addPoint('upperArmR', mid(rp.l11, rp.l13), mid(targets.targetShoulderR, u13), 3.0);
+    addPoint('foreArmL', mid(rp.l14, rp.l16), mid(u14, targets.targetCuffL), 3.0);
+    addPoint('foreArmR', mid(rp.l13, rp.l15), mid(u13, targets.targetCuffR), 3.0);
+  }
+
+  if (clampLogs.length > 0) {
+    console.warn(`[MLS Clamp] ${garment.id} (${size}):`, clampLogs.join(', '));
+  }
+
+  return { controlSrc, controlDst, clampLogs };
+}
+
+/**
  * Phase 4B: Template fit by reference landmarks.
  * Uses exact joint-to-joint mapping from the mannequin worn reference (refPose)
  * to the user avatar landmarks, eliminating guessed constants and width offsets.
@@ -2584,16 +2916,103 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
     } catch (_) {}
   }
 
-  // User wrist landmarks on canvas for cuff placement and constraint
+  // User wrist & elbow landmarks on canvas for 2-bone articulated sleeve placement
   const userWristL = (l && l[16]) ? mapPoint(l[16]) : null;
   const userWristR = (l && l[15]) ? mapPoint(l[15]) : null;
+  const userElbowL = (l && l[14]) ? mapPoint(l[14]) : null;
+  const userElbowR = (l && l[13]) ? mapPoint(l[13]) : null;
+
+  const normalizeAngle = (a) => {
+    let ang = a;
+    while (ang > Math.PI) ang -= 2 * Math.PI;
+    while (ang < -Math.PI) ang += 2 * Math.PI;
+    return ang;
+  };
+
+  // Convert a canvas-space point back into mannequin reference-scale coordinates
+  const canvasToRef = (pCanvas) => {
+    const dx = (pCanvas.x - Muser.x) / (sx || 1);
+    const dy = (pCanvas.y - Muser.y) / (sy || 1);
+    return {
+      x: Mref.x + (dx * cosTheta + dy * sinTheta),
+      y: Mref.y + (-dx * sinTheta + dy * cosTheta)
+    };
+  };
+
+  // Build a 2-bone (shoulder -> elbow -> wrist) arm rig in reference coordinates
+  const buildArmRig = (S_ref, E_ref, W_ref, uShoulder, uElbow, uWrist) => {
+    if (!S_ref || !W_ref || !uWrist) return null;
+    const E_r = E_ref || { x: (S_ref.x + W_ref.x) / 2, y: (S_ref.y + W_ref.y) / 2 };
+    const E_u_canvas = uElbow || { x: (uShoulder.x + uWrist.x) / 2, y: (uShoulder.y + uWrist.y) / 2 };
+
+    const fdx = uWrist.x - E_u_canvas.x;
+    const fdy = uWrist.y - E_u_canvas.y;
+    const fLen = Math.hypot(fdx, fdy) || 1;
+    const targetWrist = {
+      x: uWrist.x + (fdx / fLen) * (sleeveVisualEase * canvasPxPerCm),
+      y: uWrist.y + (fdy / fLen) * (sleeveVisualEase * canvasPxPerCm)
+    };
+
+    const E_u = canvasToRef(E_u_canvas);
+    const W_u = canvasToRef(targetWrist);
+
+    const u1x = E_r.x - S_ref.x, u1y = E_r.y - S_ref.y;
+    const L1_ref = Math.hypot(u1x, u1y);
+    const u2x = W_ref.x - E_r.x, u2y = W_ref.y - E_r.y;
+    const L2_ref = Math.hypot(u2x, u2y);
+    if (L1_ref < 10 || L2_ref < 10) return null;
+
+    const dir1 = { dx: u1x / L1_ref, dy: u1y / L1_ref };
+    const dir2 = { dx: u2x / L2_ref, dy: u2y / L2_ref };
+    const phi1_ref = Math.atan2(u1y, u1x);
+    const phi2_ref = Math.atan2(u2y, u2x);
+
+    // Upper arm connects garment shoulder (S_ref) to user's real elbow (E_u)
+    const w1x = E_u.x - S_ref.x, w1y = E_u.y - S_ref.y;
+    const L1_u = Math.hypot(w1x, w1y);
+    const phi1_u = Math.atan2(w1y, w1x);
+    const s1 = Math.max(0.65, Math.min(1.50, L1_u / L1_ref));
+    let dPhi1 = normalizeAngle(phi1_u - phi1_ref);
+    if (Math.abs(dPhi1) < (1.5 * Math.PI / 180)) dPhi1 = 0;
+
+    const L1_warped = L1_ref * s1;
+    const phi1_warped = phi1_ref + dPhi1;
+    const E_warped = {
+      x: S_ref.x + L1_warped * Math.cos(phi1_warped),
+      y: S_ref.y + L1_warped * Math.sin(phi1_warped)
+    };
+
+    // Forearm connects warped elbow (E_warped) to user's target wrist (W_u)
+    const w2x = W_u.x - E_warped.x, w2y = W_u.y - E_warped.y;
+    const L2_u = Math.hypot(w2x, w2y);
+    const phi2_u = Math.atan2(w2y, w2x);
+    const s2 = Math.max(0.55, Math.min(1.65, L2_u / L2_ref));
+    let dPhi2 = normalizeAngle(phi2_u - phi2_ref);
+    if (Math.abs(dPhi2) < (1.5 * Math.PI / 180)) dPhi2 = 0;
+
+    return {
+      S_ref, E_r, E_warped,
+      L1_ref, L2_ref, dir1, dir2,
+      s1, s2, dPhi1, dPhi2,
+      cos1: Math.cos(dPhi1), sin1: Math.sin(dPhi1),
+      cos2: Math.cos(dPhi2), sin2: Math.sin(dPhi2)
+    };
+  };
+
+  const isLongSleeve = (garment.sleeveType || 'long') === 'long';
+  const isDropShoulder = garment.sleeveStyle === 'drop';
+  const sleevePivotL = (isDropShoulder && anchors?.shoulderL) ? { x: (l12.x + anchors.shoulderL[0]) / 2, y: (l12.y + anchors.shoulderL[1]) / 2 } : l12;
+  const sleevePivotR = (isDropShoulder && anchors?.shoulderR) ? { x: (l11.x + anchors.shoulderR[0]) / 2, y: (l11.y + anchors.shoulderR[1]) / 2 } : l11;
+
+  const armRigL = isLongSleeve ? buildArmRig(sleevePivotL, l14, l16, u12, userElbowL, userWristL) : null;
+  const armRigR = isLongSleeve ? buildArmRig(sleevePivotR, l13, l15, u11, userElbowR, userWristR) : null;
 
   // Left sleeve (viewer's left / wearer's right arm: shoulder 12 -> elbow 14 -> wrist 16)
-  // Cuff lands at (user wrist + sleeveVisualEase cm) along forearm direction (elbow->wrist)
+  // Fallback 1-bone scale if 2-bone rig is unavailable
   let scaleSleeveLenL = 1.0;
   if (l12 && l16 && userWristL) {
     const pWristA = userWristL;
-    const pElbowA = l[14] ? mapPoint(l[14]) : { x: (u12.x + pWristA.x)/2, y: (u12.y + pWristA.y)/2 };
+    const pElbowA = userElbowL || { x: (u12.x + pWristA.x)/2, y: (u12.y + pWristA.y)/2 };
     const fdx = pWristA.x - pElbowA.x;
     const fdy = pWristA.y - pElbowA.y;
     const fLen = Math.hypot(fdx, fdy) || 1;
@@ -2610,11 +3029,10 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
   }
 
   // Right sleeve (viewer's right / wearer's left arm: shoulder 11 -> elbow 13 -> wrist 15)
-  // Cuff lands at (user wrist + sleeveVisualEase cm) along forearm direction (elbow->wrist)
   let scaleSleeveLenR = 1.0;
   if (l11 && l15 && userWristR) {
     const pWristB = userWristR;
-    const pElbowB = l[13] ? mapPoint(l[13]) : { x: (u11.x + pWristB.x)/2, y: (u11.y + pWristB.y)/2 };
+    const pElbowB = userElbowR || { x: (u11.x + pWristB.x)/2, y: (u11.y + pWristB.y)/2 };
     const fdx = pWristB.x - pElbowB.x;
     const fdy = pWristB.y - pElbowB.y;
     const fLen = Math.hypot(fdx, fdy) || 1;
@@ -2648,6 +3066,67 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
     dy: (l15.y - l11.y) / armLenRefR_full
   } : { dx: 0, dy: 1 };
 
+  // Helper to apply 2-bone articulated sleeve warp (or 1-bone fallback)
+  const applySleeveWarp = (u, v, wVal, rig, S_ref, armVec, armLenFull, scaleLen, deltaPhi) => {
+    if (rig) {
+      const du1 = u - rig.S_ref.x;
+      const dv1 = v - rig.S_ref.y;
+      const dAlong1 = du1 * rig.dir1.dx + dv1 * rig.dir1.dy;
+      const dAcross1 = -du1 * rig.dir1.dy + dv1 * rig.dir1.dx;
+      const t1 = dAlong1 / rig.L1_ref;
+
+      // Upper-arm warp (keeping sleeve width constant)
+      const u1Scaled = (dAlong1 * rig.s1) * rig.dir1.dx - dAcross1 * rig.dir1.dy;
+      const v1Scaled = (dAlong1 * rig.s1) * rig.dir1.dy + dAcross1 * rig.dir1.dx;
+      const p1x = rig.S_ref.x + (u1Scaled * rig.cos1 - v1Scaled * rig.sin1);
+      const p1y = rig.S_ref.y + (u1Scaled * rig.sin1 + v1Scaled * rig.cos1);
+
+      // Forearm warp (keeping cuff width constant)
+      const du2 = u - rig.E_r.x;
+      const dv2 = v - rig.E_r.y;
+      const dAlong2 = du2 * rig.dir2.dx + dv2 * rig.dir2.dy;
+      const dAcross2 = -du2 * rig.dir2.dy + dv2 * rig.dir2.dx;
+      const u2Scaled = (dAlong2 * rig.s2) * rig.dir2.dx - dAcross2 * rig.dir2.dy;
+      const v2Scaled = (dAlong2 * rig.s2) * rig.dir2.dy + dAcross2 * rig.dir2.dx;
+      const p2x = rig.E_warped.x + (u2Scaled * rig.cos2 - v2Scaled * rig.sin2);
+      const p2y = rig.E_warped.y + (u2Scaled * rig.sin2 + v2Scaled * rig.cos2);
+
+      // Smooth blend across the elbow joint (t1 in [0.80, 1.20])
+      const bRaw = Math.max(0, Math.min(1, (t1 - 0.80) / 0.40));
+      const b = bRaw * bRaw * (3 - 2 * bRaw);
+      const px = p1x * (1 - b) + p2x * b;
+      const py = p1y * (1 - b) + p2y * b;
+
+      return {
+        uRot: u + wVal * (px - u),
+        vRot: v + wVal * (py - v),
+        sleeveT: Math.max(0, Math.min(1, (t1 * rig.L1_ref) / ((rig.L1_ref + rig.L2_ref) || 1)))
+      };
+    }
+
+    // 1-bone fallback
+    const du = u - S_ref.x;
+    const dv = v - S_ref.y;
+    const dAlong = du * armVec.dx + dv * armVec.dy;
+    const dAcross = -du * armVec.dy + dv * armVec.dx;
+    const sLen = 1.0 + wVal * (scaleLen - 1.0);
+    const dAlongScaled = dAlong * sLen;
+    const duScaled = dAlongScaled * armVec.dx - dAcross * armVec.dy;
+    const dvScaled = dAlongScaled * armVec.dy + dAcross * armVec.dx;
+    let duRot = duScaled;
+    let dvRot = dvScaled;
+    if (deltaPhi !== 0) {
+      const alpha = wVal * deltaPhi;
+      duRot = duScaled * Math.cos(alpha) - dvScaled * Math.sin(alpha);
+      dvRot = duScaled * Math.sin(alpha) + dvScaled * Math.cos(alpha);
+    }
+    return {
+      uRot: S_ref.x + duRot,
+      vRot: S_ref.y + dvRot,
+      sleeveT: Math.max(0, Math.min(1, dAlong / armLenFull))
+    };
+  };
+
   // 6. Point Mapping Function: Photo (u, v) -> Canvas (x, y)
   const warpTemplatePoint = (u, v) => {
     let uRot = u;
@@ -2660,7 +3139,9 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
       const vBot = (anchors && anchors.armpitL) ? anchors.armpitL[1] : (l24 ? l12.y + 0.35 * (l24.y - l12.y) : l12.y + 200);
       const uTop = l12.x;
       const uBot = (anchors && anchors.armpitL) ? anchors.armpitL[0] : (l24 ? l12.x + 0.15 * (Mref.x - l12.x) : l12.x + 50);
-      const uBoundary = v <= vTop ? uTop : (v >= vBot ? uBot : uTop + (uBot - uTop) * (v - vTop) / (vBot - vTop));
+      const uCuffL = (anchors && anchors.cuffInnerL && l16) ? Math.min(Mref.x - 15, Math.max(uBot, anchors.cuffInnerL[0] + 12)) : uBot;
+      const vCuffL = l16 ? l16.y : (vBot + 200);
+      const uBoundary = v <= vTop ? uTop : (v <= vBot ? (uTop + (uBot - uTop) * (v - vTop) / Math.max(1, vBot - vTop)) : (v >= vCuffL ? uCuffL : uBot + (uCuffL - uBot) * (v - vBot) / Math.max(1, vCuffL - vBot)));
       const dist = uBoundary - u;
       const blendWidth = 30;
       const w = dist <= 0 ? 0 : (dist >= blendWidth ? 1 : (dist / blendWidth) * (dist / blendWidth) * (3 - 2 * (dist / blendWidth)));
@@ -2669,35 +3150,16 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
       // skirt of a long coat (outside the armpit line too) is not stretched with the sleeve
       // (grid check: pointed hem corners on the petite avatar).
       const extraSleeveCm = Math.max(0, sleeveVisualEase);
-      const wristYRef = l16 ? l16.y + (9 + extraSleeveCm) * refPxPerCm : Infinity; // cuffs can hang ~8 cm below the wrist
-      const fadeLen = 8 * refPxPerCm;
+      const wristYRef = l16 ? l16.y + (2.5 + extraSleeveCm) * refPxPerCm : Infinity; // stop right after cuff so coat skirt below wrist is never warped as sleeve
+      const fadeLen = 3.5 * refPxPerCm;
       const wFade = v <= wristYRef ? 1 : Math.max(0, 1 - (v - wristYRef) / fadeLen);
-      const wEff = w * wFade;
+      const wEff = isLongSleeve ? (w * wFade) : 0;
       if (wEff > 0) {
-        const wVal = wEff; // shadow: below this point the faded weight is used
-        const du = u - l12.x;
-        const dv = v - l12.y;
-
-        // Phase 9B: Decompose along and perpendicular to arm axis so sleeve/cuff WIDTH stays
-        // constant along added length (prevents cuff flaring like a bell when lengthened).
-        const dAlong = du * armVecL.dx + dv * armVecL.dy;
-        const dAcross = -du * armVecL.dy + dv * armVecL.dx;
-        sleeveW = wVal; sleeveT = Math.max(0, Math.min(1, dAlong / armLenRefL_full));
-        const sLen = 1.0 + wVal * (scaleSleeveLenL - 1.0);
-        const dAlongScaled = dAlong * sLen;
-
-        const duScaled = dAlongScaled * armVecL.dx - dAcross * armVecL.dy;
-        const dvScaled = dAlongScaled * armVecL.dy + dAcross * armVecL.dx;
-
-        let duRot = duScaled;
-        let dvRot = dvScaled;
-        if (deltaPhiL !== 0) {
-          const alpha = wVal * deltaPhiL;
-          duRot = duScaled * Math.cos(alpha) - dvScaled * Math.sin(alpha);
-          dvRot = duScaled * Math.sin(alpha) + dvScaled * Math.cos(alpha);
-        }
-        uRot = l12.x + duRot;
-        vRot = l12.y + dvRot;
+        const res = applySleeveWarp(u, v, wEff, armRigL, sleevePivotL, armVecL, armLenRefL_full, scaleSleeveLenL, deltaPhiL);
+        uRot = res.uRot;
+        vRot = res.vRot;
+        sleeveW = wEff;
+        sleeveT = res.sleeveT;
       }
     } else {
       // Viewer's right sleeve / torso side
@@ -2705,7 +3167,9 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
       const vBot = (anchors && anchors.armpitR) ? anchors.armpitR[1] : (l23 ? l11.y + 0.35 * (l23.y - l11.y) : l11.y + 200);
       const uTop = l11.x;
       const uBot = (anchors && anchors.armpitR) ? anchors.armpitR[0] : (l23 ? l11.x - 0.15 * (l11.x - Mref.x) : l11.x - 50);
-      const uBoundary = v <= vTop ? uTop : (v >= vBot ? uBot : uTop + (uBot - uTop) * (v - vTop) / (vBot - vTop));
+      const uCuffR = (anchors && anchors.cuffInnerR && l15) ? Math.max(Mref.x + 15, Math.min(uBot, anchors.cuffInnerR[0] - 12)) : uBot;
+      const vCuffR = l15 ? l15.y : (vBot + 200);
+      const uBoundary = v <= vTop ? uTop : (v <= vBot ? (uTop + (uBot - uTop) * (v - vTop) / Math.max(1, vBot - vTop)) : (v >= vCuffR ? uCuffR : uBot + (uCuffR - uBot) * (v - vBot) / Math.max(1, vCuffR - vBot)));
       const dist = u - uBoundary;
       const blendWidth = 30;
       const w = dist <= 0 ? 0 : (dist >= blendWidth ? 1 : (dist / blendWidth) * (dist / blendWidth) * (3 - 2 * (dist / blendWidth)));
@@ -2714,48 +3178,33 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
       // skirt of a long coat (outside the armpit line too) is not stretched with the sleeve
       // (grid check: pointed hem corners on the petite avatar).
       const extraSleeveCm = Math.max(0, sleeveVisualEase);
-      const wristYRef = l15 ? l15.y + (9 + extraSleeveCm) * refPxPerCm : Infinity; // cuffs can hang ~8 cm below the wrist
-      const fadeLen = 8 * refPxPerCm;
+      const wristYRef = l15 ? l15.y + (2.5 + extraSleeveCm) * refPxPerCm : Infinity; // stop right after cuff so coat skirt below wrist is never warped as sleeve
+      const fadeLen = 3.5 * refPxPerCm;
       const wFade = v <= wristYRef ? 1 : Math.max(0, 1 - (v - wristYRef) / fadeLen);
-      const wEff = w * wFade;
+      const wEff = isLongSleeve ? (w * wFade) : 0;
       if (wEff > 0) {
-        const wVal = wEff; // shadow: below this point the faded weight is used
-        const du = u - l11.x;
-        const dv = v - l11.y;
-
-        // Phase 9B: Decompose along and perpendicular to arm axis so sleeve/cuff WIDTH stays
-        // constant along added length (prevents cuff flaring like a bell when lengthened).
-        const dAlong = du * armVecR.dx + dv * armVecR.dy;
-        const dAcross = -du * armVecR.dy + dv * armVecR.dx;
-        sleeveW = wVal; sleeveT = Math.max(0, Math.min(1, dAlong / armLenRefR_full));
-        const sLen = 1.0 + wVal * (scaleSleeveLenR - 1.0);
-        const dAlongScaled = dAlong * sLen;
-
-        const duScaled = dAlongScaled * armVecR.dx - dAcross * armVecR.dy;
-        const dvScaled = dAlongScaled * armVecR.dy + dAcross * armVecR.dx;
-
-        let duRot = duScaled;
-        let dvRot = dvScaled;
-        if (deltaPhiR !== 0) {
-          const alpha = wVal * deltaPhiR;
-          duRot = duScaled * Math.cos(alpha) - dvScaled * Math.sin(alpha);
-          dvRot = duScaled * Math.sin(alpha) + dvScaled * Math.cos(alpha);
-        }
-        uRot = l11.x + duRot;
-        vRot = l11.y + dvRot;
+        const res = applySleeveWarp(u, v, wEff, armRigR, sleevePivotR, armVecR, armLenRefR_full, scaleSleeveLenR, deltaPhiR);
+        uRot = res.uRot;
+        vRot = res.vRot;
+        sleeveW = wEff;
+        sleeveT = res.sleeveT;
       }
     }
 
     // Size switching around center line:
     // A bigger/smaller size widens the torso, and the shoulder with it, but the ARM stays where it is:
     // the cuff must land on the user's wrist. So the size factor fades out along the sleeve (full at the
-    // shoulder, none at the cuff). Browser check: applying it to the whole sleeve pushed the cuffs of
-    // larger sizes away from the arms (bell-shaped sleeves on an oversized jacket).
-    const widthFactorHere = 1 + (widthFactor - 1) * (1 - sleeveW * sleeveT);
+    // shoulder, none at the cuff). On small sizes, damp collar narrowing so it doesn't pinch the neck.
+    let widthFactorHere = 1 + (widthFactor - 1) * (1 - sleeveW * sleeveT);
+    if (widthFactorHere < 1 && vRot < Mref.y + 0.08 * Tref && Math.abs(uRot - Mref.x) < 0.25 * Sref) {
+      widthFactorHere = 1 + (widthFactorHere - 1) * 0.5;
+    }
     const duMid = (uRot - Mref.x) * widthFactorHere;
     const dvRaw = vRot - Mref.y;
-    // Above shoulders (collar): no clamping or length stretching; below shoulders: lengthFactor
-    const dvMid = dvRaw > 0 ? dvRaw * lengthFactor : dvRaw;
+    // Above shoulders (collar): no clamping or length stretching; below shoulders: torso lengthFactor only
+    // (sleeves already have their own 2-bone length scaling to reach the wrist, so don't double-stretch them).
+    const lengthFactorHere = 1 + (lengthFactor - 1) * (1 - sleeveW);
+    const dvMid = dvRaw > 0 ? dvRaw * lengthFactorHere : dvRaw;
 
     // Scale x by sx, y by sy
     const dxScaled = duMid * sx;
@@ -2765,10 +3214,10 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
     const xCanvas = Muser.x + (dxScaled * cosTheta - dyScaled * sinTheta);
     let yCanvas = Muser.y + (dxScaled * sinTheta + dyScaled * cosTheta);
 
-    // Phase 9A: Stretch only the part below the waist row, smoothly
+    // Phase 9A: Stretch only the torso part below the waist row, smoothly (never stretch sleeves)
     if (extraLengthPx !== 0 && vRot > waistV) {
       const tWaist = Math.max(0, Math.min(1.0, (vRot - waistV) / Math.max(1, hemV - waistV)));
-      yCanvas += tWaist * extraLengthPx;
+      yCanvas += tWaist * extraLengthPx * (1 - sleeveW);
     }
 
     return {
@@ -2777,22 +3226,46 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
     };
   };
 
+  // Phase 13B: Optional Moving Least Squares control-point fitting (behind flag)
+  const useMls = isMlsEnabled(garment);
+  let activeWarpPoint = warpTemplatePoint;
+  let mlsData = null;
+
+  const targetChestWidth = (chartCurrent.chest || 100) * 0.34 * canvasPxPerCm;
+  const targetLength = (chartCurrent.length || 60) * canvasPxPerCm;
+  const targetWaistWidth = (chartCurrent.waist || chartCurrent.chest * 0.94) * 0.34 * canvasPxPerCm;
+  const targetHemWidth = (chartCurrent.hem || chartCurrent.chest * 0.96) * 0.34 * canvasPxPerCm;
+  const destHemY = Muser.y + targetLength + extraLengthPx;
+
+  if (useMls) {
+    mlsData = buildMlsControlPoints({
+      garment, size, avatar, anchors, rp, oldWarpPoint: warpTemplatePoint,
+      canvasPxPerCm, ratio, centerShiftX, centerShiftY,
+      u11, u12, u13: userElbowR, u14: userElbowL, u15: userWristR, u16: userWristL,
+      Muser, Mref, Sref, Tref,
+      targetChestWidth, targetHemWidth, targetLength, destHemY
+    });
+    if (mlsData.controlSrc.length >= 4) {
+      activeWarpPoint = (u, v) => mlsWarp(mlsData.controlSrc, mlsData.controlDst, { x: u, y: v });
+    }
+  }
+
   // 7. Destination Anchors & Silhouette
   const destAnchors = {};
   if (anchors) {
     for (const [k, pt] of Object.entries(anchors)) {
       if (Array.isArray(pt) && pt.length >= 2) {
-        destAnchors[k] = warpTemplatePoint(pt[0], pt[1]);
+        destAnchors[k] = activeWarpPoint(pt[0], pt[1]);
       }
     }
   }
   // Fallbacks / syntheses from refPose if manual anchors were omitted
-  if (!destAnchors.shoulderL) destAnchors.shoulderL = warpTemplatePoint(l12.x, l12.y);
-  if (!destAnchors.shoulderR) destAnchors.shoulderR = warpTemplatePoint(l11.x, l11.y);
-  if (!destAnchors.cuffOuterL && l16) destAnchors.cuffOuterL = warpTemplatePoint(l16.x - 20, l16.y);
-  if (!destAnchors.cuffInnerL && l16) destAnchors.cuffInnerL = warpTemplatePoint(l16.x + 20, l16.y);
-  if (!destAnchors.cuffOuterR && l15) destAnchors.cuffOuterR = warpTemplatePoint(l15.x + 20, l15.y);
-  if (!destAnchors.cuffInnerR && l15) destAnchors.cuffInnerR = warpTemplatePoint(l15.x - 20, l15.y);
+  if (!destAnchors.shoulderL) destAnchors.shoulderL = activeWarpPoint(l12.x, l12.y);
+  if (!destAnchors.shoulderR) destAnchors.shoulderR = activeWarpPoint(l11.x, l11.y);
+  if (!destAnchors.cuffOuterL && l16) destAnchors.cuffOuterL = activeWarpPoint(l16.x - 20, l16.y);
+  if (!destAnchors.cuffInnerL && l16) destAnchors.cuffInnerL = activeWarpPoint(l16.x + 20, l16.y);
+  if (!destAnchors.cuffOuterR && l15) destAnchors.cuffOuterR = activeWarpPoint(l15.x + 20, l15.y);
+  if (!destAnchors.cuffInnerR && l15) destAnchors.cuffInnerR = activeWarpPoint(l15.x - 20, l15.y);
 
   const hemRowPoints = [];
   if (anchors && anchors.hemL && anchors.hemR) {
@@ -2802,7 +3275,7 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
       const t = i / 6;
       const u = hemL[0] * (1 - t) + hemR[0] * t;
       const v = hemL[1] * (1 - t) + hemR[1] * t;
-      hemRowPoints.push(warpTemplatePoint(u, v));
+      hemRowPoints.push(activeWarpPoint(u, v));
     }
   } else if (l23 && l24) {
     const hemV = Math.max(l23.y, l24.y) + 0.15 * Tref;
@@ -2811,7 +3284,7 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
     for (let i = 0; i <= 6; i++) {
       const t = i / 6;
       const u = hemUL * (1 - t) + hemUR * t;
-      hemRowPoints.push(warpTemplatePoint(u, hemV));
+      hemRowPoints.push(activeWarpPoint(u, hemV));
     }
   }
 
@@ -2837,11 +3310,6 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
 
   // canvasPxPerCm is declared near the top of this function (it was used before this line, TDZ error).
   const bodyOutline = avatar.bodyOutline || extractBodyOutline(null, l, avatar.imageWidthPx || 800, avatar.imageHeightPx || 1200);
-  const targetChestWidth = (chartCurrent.chest || 100) * 0.34 * canvasPxPerCm;
-  const targetLength = (chartCurrent.length || 60) * canvasPxPerCm;
-  const targetWaistWidth = (chartCurrent.waist || chartCurrent.chest * 0.94) * 0.34 * canvasPxPerCm;
-  const targetHemWidth = (chartCurrent.hem || chartCurrent.chest * 0.96) * 0.34 * canvasPxPerCm;
-  const destHemY = Muser.y + targetLength + extraLengthPx;
 
   return {
     item,
@@ -2851,7 +3319,13 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
     destAnchors,
     hemRowPoints,
     silhouette,
-    warpPoint: warpTemplatePoint,
+    warpPoint: activeWarpPoint,
+    oldWarpPoint: warpTemplatePoint,
+    useMls: Boolean(useMls && mlsData && mlsData.controlSrc.length >= 4),
+    mlsControlSrc: mlsData?.controlSrc || null,
+    mlsControlDst: mlsData?.controlDst || null,
+    mlsClampLogs: mlsData?.clampLogs || [],
+    mlsFallback: false,
     isTemplate: true,
     hasRefPose: true,
     canvasPxPerCm,
@@ -2861,6 +3335,7 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
     targetWaistWidth,
     targetHemWidth,
     midShoulderX: Muser.x,
+    mouthY: (l[9] && l[10]) ? (mapPoint(l[9]).y + mapPoint(l[10]).y) / 2 : null,
     midShoulderY: Muser.y,
     destHemY,
     sleeveVisualEase,
@@ -2875,6 +3350,12 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
     srcHemMidY: Mref.y + Tref,
     refPose: rp,
     Mref,
+    u11,
+    u12,
+    u13: userElbowR,
+    u14: userElbowL,
+    u15: userWristR,
+    u16: userWristL,
     userWristL,
     userWristR,
     uniformScale: sx,
@@ -3987,7 +4468,7 @@ function cleanTeeAroundGarment(ctx, garmentCanvas, warpData, avatar, mapPoint, c
   const plate = state.avatarTeePlate;            // built with the skin mask (needs the person mask)
   if (!plate) return;
   const W = ctx.canvas.width, H = ctx.canvas.height;
-  const near = Math.max(8, Math.round(3 * canvasPxPerCm));
+  const near = Math.max(10, Math.round(4.5 * canvasPxPerCm));
 
   // T-shirt clean plate in stage coordinates
   const layer = document.createElement('canvas');
@@ -4035,24 +4516,6 @@ function cleanTeeAroundGarment(ctx, garmentCanvas, warpData, avatar, mapPoint, c
     const by = mouth.y, bh = vY + canvasPxPerCm - mouth.y;
     lCtx.globalCompositeOperation = 'source-over';
     lCtx.clearRect(x0, by, x1 - x0, bh);
-    // Inside the collar opening a bright white T-shirt looks pasted: in a real photo that area is
-    // in the jacket's shadow. Paint the T-shirt pixels there with a dark, deepening shadow tone.
-    // (Skip this shading for open-V garments where the wearer's own top should show through un-darkened).
-    if (warpData.garment?.neckline !== 'openV') {
-      const sh = document.createElement('canvas');
-      sh.width = W; sh.height = H;
-      const sCtx = sh.getContext('2d');
-      sCtx.drawImage(plate, centerShiftX, centerShiftY, plate.width * ratio, plate.height * ratio);
-      sCtx.globalCompositeOperation = 'destination-in';
-      sCtx.fillRect(x0, by, x1 - x0, bh);
-      sCtx.globalCompositeOperation = 'source-in';
-      const grad = sCtx.createLinearGradient(0, by, 0, by + bh);
-      grad.addColorStop(0, 'rgba(70, 58, 52, 0.75)');
-      grad.addColorStop(1, 'rgba(32, 26, 24, 0.92)');
-      sCtx.fillStyle = grad;
-      sCtx.fillRect(x0, by, x1 - x0, bh);
-      lCtx.drawImage(sh, 0, 0);
-    }
   }
 
   // Phase 9B: Ensure clean-plate studio background never paints over the front pulled gap
@@ -4654,10 +5117,12 @@ async function getOrBuildTemplateCompositedLayers(warpData, gImg, avatarImg, can
   const body = loadBody();
   const bodyKey = body?.measurements ? `${body.measurements.chest || ''}_${body.measurements.waist || ''}_${body.measurements.hip || ''}` : '';
   const prefKey = warpData.item?.preference || state.fitPreference || '';
-  const cacheKey = `${garment.id}_${garment.updatedAt || ''}_${size}_${prefKey}_${canvasWidth}x${canvasHeight}_${Math.round(canvasPxPerCm * 10)}_${poseKey}_${bodyKey}`;
+  const cacheKey = `${garment.id}_${garment.updatedAt || ''}_${size}_${prefKey}_${canvasWidth}x${canvasHeight}_${Math.round(canvasPxPerCm * 10)}_${poseKey}_${bodyKey}_${warpData.useMls ? 'mls' : 'old'}`;
 
   if (state.templateCompositingCache && state.templateCompositingCache.has(cacheKey)) {
-    return state.templateCompositingCache.get(cacheKey);
+    const cached = state.templateCompositingCache.get(cacheKey);
+    warpData.renderedGarment = cached.garmentCanvas; // the grid measures the rendered result
+    return cached;
   }
 
   const startTime = performance.now();
@@ -4673,6 +5138,37 @@ async function getOrBuildTemplateCompositedLayers(warpData, gImg, avatarImg, can
   const gridRows = 24;
   const gridCols = 24;
 
+  // Phase 13B: If MLS is enabled, evaluate on mesh vertices and check for flipped triangles
+  let activeMeshVerts = null;
+  if (warpData.useMls && warpData.mlsControlSrc && warpData.mlsControlDst) {
+    const verts = [];
+    for (let r = 0; r <= gridRows; r++) {
+      const v = (r / gridRows) * H;
+      for (let c = 0; c <= gridCols; c++) {
+        const u = (c / gridCols) * W;
+        verts.push(mlsWarp(warpData.mlsControlSrc, warpData.mlsControlDst, { x: u, y: v }));
+      }
+    }
+    const flareReason = hasFlippedTriangles(verts, gridRows, gridCols) ? null : mlsSleeveFlareExcess(warpData);
+    if (hasFlippedTriangles(verts, gridRows, gridCols) || flareReason) {
+      const reason = flareReason || 'flipped triangle';
+      console.warn(`[MLS fallback] "${garment.name}" (${size}): ${reason}; using the old path.`);
+      warpData.mlsFallback = true;
+      warpData.mlsFallbackReason = reason;
+      if (warpData.oldWarpPoint) {
+        warpData.warpPoint = warpData.oldWarpPoint;
+        for (const [k, pt] of Object.entries(warpData.anchors || {})) {
+          if (Array.isArray(pt) && pt.length >= 2) {
+            warpData.destAnchors[k] = warpData.oldWarpPoint(pt[0], pt[1]);
+          }
+        }
+      }
+    } else {
+      activeMeshVerts = verts;
+    }
+  }
+
+  const stride = gridCols + 1;
   for (let r = 0; r < gridRows; r++) {
     const v0 = (r / gridRows) * H;
     const v1 = ((r + 1) / gridRows) * H;
@@ -4685,10 +5181,10 @@ async function getOrBuildTemplateCompositedLayers(warpData, gImg, avatarImg, can
       const sBL = { x: u0, y: v1 };
       const sBR = { x: u1, y: v1 };
 
-      const dTL = warpPoint(sTL.x, sTL.y);
-      const dTR = warpPoint(sTR.x, sTR.y);
-      const dBL = warpPoint(sBL.x, sBL.y);
-      const dBR = warpPoint(sBR.x, sBR.y);
+      const dTL = activeMeshVerts ? activeMeshVerts[r * stride + c] : warpData.warpPoint(sTL.x, sTL.y);
+      const dTR = activeMeshVerts ? activeMeshVerts[r * stride + c + 1] : warpData.warpPoint(sTR.x, sTR.y);
+      const dBL = activeMeshVerts ? activeMeshVerts[(r + 1) * stride + c] : warpData.warpPoint(sBL.x, sBL.y);
+      const dBR = activeMeshVerts ? activeMeshVerts[(r + 1) * stride + c + 1] : warpData.warpPoint(sBR.x, sBR.y);
 
       drawTexturedTriangle(gCtx, gImg, sTL, sTR, sBL, dTL, dTR, dBL);
       drawTexturedTriangle(gCtx, gImg, sTR, sBR, sBL, dTR, dBR, dBL);
@@ -4834,14 +5330,18 @@ async function getOrBuildTemplateCompositedLayers(warpData, gImg, avatarImg, can
         const vBot = (anchors && anchors.armpitL) ? anchors.armpitL[1] : (l24 ? l12.y + 0.35 * (l24.y - l12.y) : l12.y + 200);
         const uTop = l12.x;
         const uBot = (anchors && anchors.armpitL) ? anchors.armpitL[0] : (l24 ? l12.x + 0.15 * (MrefX - l12.x) : l12.x + 50);
-        return v <= vTop ? uTop : (v >= vBot ? uBot : uTop + (uBot - uTop) * (v - vTop) / (vBot - vTop));
+        const uCuffL = (anchors && anchors.cuffInnerL && rp?.l16) ? Math.min(MrefX - 15, Math.max(uBot, anchors.cuffInnerL[0] + 12)) : uBot;
+        const vCuffL = rp?.l16 ? rp.l16.y : (vBot + 200);
+        return v <= vTop ? uTop : (v <= vBot ? (uTop + (uBot - uTop) * (v - vTop) / Math.max(1, vBot - vTop)) : (v >= vCuffL ? uCuffL : uBot + (uCuffL - uBot) * (v - vBot) / Math.max(1, vCuffL - vBot)));
       } else {
         if (!l11) return MrefX + 100;
         const vTop = l11.y;
         const vBot = (anchors && anchors.armpitR) ? anchors.armpitR[1] : (l23 ? l11.y + 0.35 * (l23.y - l11.y) : l11.y + 200);
         const uTop = l11.x;
         const uBot = (anchors && anchors.armpitR) ? anchors.armpitR[0] : (l23 ? l11.x - 0.15 * (l11.x - MrefX) : l11.x - 50);
-        return v <= vTop ? uTop : (v >= vBot ? uBot : uTop + (uBot - uTop) * (v - vTop) / (vBot - vTop));
+        const uCuffR = (anchors && anchors.cuffInnerR && rp?.l15) ? Math.max(MrefX + 15, Math.min(uBot, anchors.cuffInnerR[0] - 12)) : uBot;
+        const vCuffR = rp?.l15 ? rp.l15.y : (vBot + 200);
+        return v <= vTop ? uTop : (v <= vBot ? (uTop + (uBot - uTop) * (v - vTop) / Math.max(1, vBot - vTop)) : (v >= vCuffR ? uCuffR : uBot + (uCuffR - uBot) * (v - vBot) / Math.max(1, vCuffR - vBot)));
       }
     };
 
@@ -4849,9 +5349,22 @@ async function getOrBuildTemplateCompositedLayers(warpData, gImg, avatarImg, can
       const uB = getArmholeU(u, v);
       const dist = (u <= MrefX) ? (uB - u) : (u - uB);
       if (dist <= 0) return 0;
-      if (dist >= 30) return 1;
-      const t = dist / 30;
-      return t * t * (3 - 2 * t);
+      const w = dist >= 30 ? 1 : (() => { const t = dist / 30; return t * t * (3 - 2 * t); })();
+
+      // Same wrist cutoff as warpTemplatePoint: below the wrist, a long coat's skirt
+      // must scale with the torso instead of being clamped as a sleeve (fixes side bulges below waist).
+      const extraSleeveCm = Math.max(0, warpData.sleeveVisualEase || 0);
+      const refPxPerCmLocal = (warpData.sx && canvasPxPerCm) ? (canvasPxPerCm / warpData.sx) : 5.5;
+      const wristRef = (u <= MrefX) ? rp?.l16 : rp?.l15;
+      if (wristRef) {
+        const wristYRef = wristRef.y + (2.5 + extraSleeveCm) * refPxPerCmLocal;
+        if (v > wristYRef) {
+          const fadeLen = 3.5 * refPxPerCmLocal;
+          const wFade = Math.max(0, 1 - (v - wristYRef) / Math.max(1, fadeLen));
+          return w * wFade;
+        }
+      }
+      return w;
     };
 
     const adjustPt = (u, v, pt) => {
@@ -4879,11 +5392,11 @@ async function getOrBuildTemplateCompositedLayers(warpData, gImg, avatarImg, can
       const netShift = (1 - wSleeve) * torsoShift + wSleeve * armholeShift;
       let newX = pt.x + netShift;
 
-      // Sleeve restraint: limit how far the sleeve is SHIFTED (max 3 cm), not where every vertex may be.
+      // Sleeve restraint: limit how far the sleeve is SHIFTED (max 4.5 cm), not where every vertex may be.
       // Browser grid check: clamping the absolute x of every sleeve vertex to "wrist ± 3 cm" squashed
       // whole sleeves into thin strips (XL jacket looked like a vest with strings).
       if (wSleeve > 0) {
-        const maxShift = 3.0 * canvasPxPerCm;
+        const maxShift = 4.5 * canvasPxPerCm;
         const shift = Math.max(-maxShift, Math.min(maxShift, netShift));
         newX = pt.x + shift;
       }
@@ -4907,10 +5420,10 @@ async function getOrBuildTemplateCompositedLayers(warpData, gImg, avatarImg, can
         const sBL = { x: u0, y: v1 };
         const sBR = { x: u1, y: v1 };
 
-        const dTL = adjustPt(sTL.x, sTL.y, warpPoint(sTL.x, sTL.y));
-        const dTR = adjustPt(sTR.x, sTR.y, warpPoint(sTR.x, sTR.y));
-        const dBL = adjustPt(sBL.x, sBL.y, warpPoint(sBL.x, sBL.y));
-        const dBR = adjustPt(sBR.x, sBR.y, warpPoint(sBR.x, sBR.y));
+        const dTL = adjustPt(sTL.x, sTL.y, warpData.warpPoint(sTL.x, sTL.y));
+        const dTR = adjustPt(sTR.x, sTR.y, warpData.warpPoint(sTR.x, sTR.y));
+        const dBL = adjustPt(sBL.x, sBL.y, warpData.warpPoint(sBL.x, sBL.y));
+        const dBR = adjustPt(sBR.x, sBR.y, warpData.warpPoint(sBR.x, sBR.y));
 
         drawTexturedTriangle(gCtx, gImg, sTL, sTR, sBL, dTL, dTR, dBL);
         drawTexturedTriangle(gCtx, gImg, sTR, sBR, sBL, dTR, dBR, dBL);
@@ -4958,6 +5471,7 @@ async function getOrBuildTemplateCompositedLayers(warpData, gImg, avatarImg, can
   shCtx.fillRect(0, 0, canvasWidth, canvasHeight);
 
   const result = { garmentCanvas, shadowCanvas };
+  warpData.renderedGarment = garmentCanvas;
   if (state.templateCompositingCache) {
     state.templateCompositingCache.set(cacheKey, result);
   }
@@ -5323,12 +5837,20 @@ function drawTemplateLayeredCompositing(ctx, warpData, avatar, skinMaskCanvas, c
     const N1 = { x: nLeftX, y: chinY };
     const N2 = { x: nRightX, y: chinY };
 
-    // Redraw neck skin only above neckFront.y inside the V shape (N1 -> N2 -> ptV)
+    // Redraw neck skin only above neckFront.y:
+    // - 'crew' (round neck): smooth U-curve clip so round sweaters/tees don't get a sharp V notch
+    // - 'openV' / 'collar' (and legacy undefined): V-shape clip (N1 -> N2 -> ptV)
     ctx.save();
     ctx.beginPath();
     ctx.moveTo(N1.x, N1.y);
     ctx.lineTo(N2.x, N2.y);
-    ctx.lineTo(ptV.x, ptV.y);
+    if (garment?.neckline === 'crew') {
+      const midX = (N1.x + N2.x) / 2;
+      ctx.quadraticCurveTo(N2.x, ptV.y, midX, ptV.y);
+      ctx.quadraticCurveTo(N1.x, ptV.y, N1.x, N1.y);
+    } else {
+      ctx.lineTo(ptV.x, ptV.y);
+    }
     ctx.closePath();
     ctx.clip();
 
