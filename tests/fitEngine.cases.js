@@ -391,6 +391,25 @@ export const TEST_CASES = [
       assertEqual(rec.bestSize, 'M', 'the size further from the range edges wins the tie');
     },
   },
+  {
+    name: '34. Belted garment: the waist zone is skipped, so the size with the right chest wins',
+    run({ rules }) {
+      // Numbers of the belted trench: S has a tight chest but a "good" waist, M has a good chest but a loose waist.
+      const body = { height: 166, chest: 88, waist: 67, hip: 93, shoulder: 38, armLength: 59, torsoLength: 53 };
+      const sizes = {
+        S: { chest: 96, waist: 90, hem: 102, shoulder: 39.5, sleeve: 59, length: 113 },
+        M: { chest: 102, waist: 96, hem: 108, shoulder: 41, sleeve: 60, length: 115 },
+      };
+      const base = { id: 'belted-test', category: 'outerwear', designFit: 'regular', lengthStyle: 'long', sleeveType: 'long', sizes };
+      assertEqual(recommendSize(body, base, 'regular', rules).bestSize, 'S', 'without the flag the waist makes S win');
+      const belted = { ...base, belted: true };
+      const rec = recommendSize(body, belted, 'regular', rules);
+      const waist = rec.results.find((r) => r.size === 'M').zones.find((z) => z.zone === 'waist');
+      assertEqual(waist.status, STATUS.NA, 'waist zone skipped');
+      assertEqual(waist.weight, 0, 'waist weight 0');
+      assertEqual(rec.bestSize, 'M', 'with the flag M (good chest) wins');
+    },
+  },
 ];
 
 /** Run all cases; returns [{ name, passed, error }]. */

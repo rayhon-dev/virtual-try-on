@@ -6,6 +6,7 @@
 
 import { cleanGarmentImage, hasTransparentBackground, magicEraseRegion, medianGarmentColor, removeCuffSkin, closeThinSlits, defringeEdges } from '../core/garmentImage.js';
 import { buildChart, checkChartSanity, parseSizeChartText } from '../core/chartBuilder.js';
+import { checkAnchors } from '../core/anchorCheck.js';
 import {
   listCustomGarments,
   saveCustomGarment,
@@ -1944,7 +1945,15 @@ async function handleCutGarmentFromWorn() {
     // has accurate armpit, shoulder, collar, cuff, and hem landmarks without manual clicking.
     if (basePose) {
       const currentSleeveType = document.getElementById('garment-sleeve-type')?.value || 'long';
-      const detectedAnchors = autoDetectAnchorsFromCut(cutCanvas, basePose, currentSleeveType);
+      const rawAnchors = autoDetectAnchorsFromCut(cutCanvas, basePose, currentSleeveType);
+      // Check every detected anchor against the mannequin's joints and repair the implausible/missing ones, so
+      // nobody has to fix points by hand (js/core/anchorCheck.js).
+      const anchorCheck = checkAnchors(rawAnchors, basePose, currentSleeveType);
+      state.anchorCheckNote = anchorCheck.repaired.length
+        ? ` Anchors auto-corrected: ${anchorCheck.repaired.join('; ')}.`
+        : ' Anchors checked: all plausible.';
+      if (anchorCheck.repaired.length) console.warn('[anchors] auto-corrected:', anchorCheck.repaired);
+      const detectedAnchors = anchorCheck.anchors;
       if (detectedAnchors && Object.keys(detectedAnchors).length >= 6) {
         state.anchors = detectedAnchors;
         state.currentPointIndex = getExpectedAnchorKeys().length;
@@ -1962,7 +1971,7 @@ async function handleCutGarmentFromWorn() {
 
     if (statusMsg) {
       statusMsg.className = 'success-banner';
-      statusMsg.textContent = '✓ Garment cut successfully from worn reference image. Aligned automatically!';
+      statusMsg.textContent = '✓ Garment cut successfully from worn reference image. Aligned automatically!' + (state.anchorCheckNote || '');
       statusMsg.style.display = 'block';
     }
   } catch (err) {
@@ -2917,6 +2926,7 @@ async function handleSaveGarment() {
     sleeveType,
     sleeveStyle,
     lengthStyle: document.getElementById('garment-length-style')?.value || 'regular',
+    belted: Boolean(document.getElementById('garment-belted')?.checked),
     color,
     sizeChart,
     renderMode,
@@ -3043,6 +3053,8 @@ async function loadGarmentIntoForm(item) {
   }
   const lengthStyleEl = document.getElementById('garment-length-style');
   if (lengthStyleEl) lengthStyleEl.value = item.lengthStyle || 'regular';
+  const beltedEl = document.getElementById('garment-belted');
+  if (beltedEl) beltedEl.checked = Boolean(item.belted);
   const refSizeEl = document.getElementById('garment-ref-size');
   if (refSizeEl) refSizeEl.value = item.refSize || 'M';
   const torsoCmEl = document.getElementById('garment-mannequin-torso');

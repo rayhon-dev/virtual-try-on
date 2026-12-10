@@ -173,6 +173,13 @@ export function evaluateSize(body, garment, sizeName, preference, rules) {
     // Long coats/trenches (lengthStyle "long") are meant to reach the knee or calf, so comparing
     // their length with the torso length would always say "too long". Length is a design choice
     // there, not fit: skip the zone. Python analogy: if zone_name == 'length' and garment.get('lengthStyle') == 'long':
+    // Belted / drawstring garments (a belted trench): the belt pulls the waist in, so the garment's flat waist
+    // width says nothing about how it fits. Skip the zone like long coats skip the length.
+    if (zoneName === 'waist' && garment.belted === true) {
+      zones.push({ zone: zoneName, target, status: STATUS.NA, weight: 0 });
+      continue;
+    }
+
     if (zoneName === 'length' && garment.lengthStyle === 'long') {
       zones.push({ zone: zoneName, target, status: STATUS.NA, weight: 0 });
       continue;
