@@ -15,19 +15,34 @@ never per try-on. Trying on and switching sizes run locally in the browser, inst
 
 ---
 
-## Run
+## Quick start (for anyone who downloads the project)
+
+You need: **Python 3** (only to serve the files; any static web server works) and a recent **Chrome / Edge** browser.
+No `npm install`, no build step.
 
 ```bash
+git clone https://github.com/rayhon-dev/virtual-try-on.git
+cd virtual-try-on
 python3 -m http.server 8000
 ```
 
-Open http://localhost:8000 (redirects to `dressing.html`). ES modules and MediaPipe do not load from
-`file://`, so a local server is required. While developing, keep DevTools → Network → **Disable
-cache** on (or run `npx http-server -p 8000 -c-1`), otherwise the browser may keep running old JS.
+1. Open http://localhost:8000 (redirects to `dressing.html`). ES modules and MediaPipe do not load from `file://`,
+   so a local server is required. While developing, keep DevTools → Network → **Disable cache** on (or run
+   `npx http-server -p 8000 -c-1`), otherwise the browser may keep running old JS (hard refresh: Ctrl+Shift+R).
+2. **Without any key** you can already: pick a demo model, try on the built-in garments, switch sizes, see the fit
+   verdict, and use the admin page (`admin.html`) including "Measure from a photo" (no AI is used there).
+3. **With a Gemini key** (below) you also get: avatar redraw from a user's photo, and automatic garment categories and
+   size-chart reading in the admin.
+4. Check that everything works: `for f in photoMeasure cameraGuide garmentAI sizeLabels chartBuilder trainingData; do node tests/$f.test.mjs; done`
+   (Node 18+; all should print "passed").
+
+The camera in "Take it with the camera" only works on `https://` or `localhost` (so on a phone it needs the site to
+be served over HTTPS, e.g. GitHub Pages).
 
 ### Gemini API key (avatar generation, garment analysis)
 
-Copy `js/local-config.example.js` to `js/local-config.js` and put your Google AI Studio key there.
+Get a free key at https://aistudio.google.com/apikey, then copy `js/local-config.example.js` to `js/local-config.js`
+and put the key there (`export const GEMINI_API_KEY = '...'`).
 `js/local-config.js` is git-ignored. **Demo only:** the key is used from the browser; before any public
 deployment it must move to a server-side proxy. Never put the key in chat, code or git, and never serve
 this folder through a public tunnel while the file is inside it (`http.server` serves every file).
@@ -35,6 +50,15 @@ this folder through a public tunnel while the file is inside it (`http.server` s
 ---
 
 ## How it works
+
+### How to photograph a garment for "Measure from a photo"
+1. Lay the garment **flat, smooth, neckline at the top**, on a floor/bed sheet of a **different colour** (not white).
+2. Put a white **A4 sheet** next to it, **not touching** the garment (also not the sleeve end).
+3. Hold the phone **straight above** (not tilted); the sheet should fill about **25-35%** of the picture and the whole
+   garment must be in it. Light evenly, no shadows over the sheet.
+4. In `admin.html` choose the garment type first (**Hoodie** cuts the hood off), load the photo, check the coloured points
+   (drag any that are wrong; yellow messages tell which ones look suspicious), then press "Use these measurements".
+   Sideways photo: "Rotate 90°". Size and step between sizes: the fields above the picture.
 
 ### 1. Admin adds a garment (`admin.html`, once per garment)
 1. In Gemini (Pro), the shop photo is put on the **standard mannequin** ("step A", worn reference).
