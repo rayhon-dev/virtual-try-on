@@ -1,0 +1,186 @@
+<!doctype html>
+<!--
+  3D experiment viewer: shows the avatar .glb and (optionally) a garment .glb on it, so we can judge realism and fit.
+  Open through the dev server:  http://localhost:8000/tests/viewer3d.html
+  Models come from assets/3d-test/<job_id>.glb (job list: assets/3d-test/jobs.json) or any .glb dropped on the page.
+  Three.js is loaded from the unpkg CDN at run time, so this page needs internet. Not part of the product.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>3D experiment viewer</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #20232a; color: #e8e8e8; font: 13px/1.4 system-ui, sans-serif; overflow: hidden; }
+  #c { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #panel { position: fixed; top: 10px; left: 10px; width: 300px; max-height: calc(100% - 20px); overflow: auto; background: rgba(20,22,28,.88); border: 1px solid #3a3f4a; border-radius: 8px; padding: 10px 12px; }
+  #panel h3 { margin: 10px 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: #9fb0c8; }
+  #panel h3:first-child { margin-top: 0; }
+  select, button, input[type=file] { width: 100%; box-sizing: border-box; margin: 2px 0; background: #2d323c; color: #eee; border: 1px solid #4a505c; border-radius: 5px; padding: 5px 6px; font: inherit; }
+  button { cursor: pointer; } button:hover { background: #3a4150; }
+  .row { display: flex; align-items: center; gap: 6px; margin: 3px 0; } .row label { width: 78px; flex: none; color: #b9c2d0; } .row input[type=range] { flex: 1; min-width: 0; }
+  .row output { width: 52px; text-align: right; font-variant-numeric: tabular-nums; }
+  #info { color: #aab; font-size: 12px; white-space: pre-line; } #msg { color: #ffd27a; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/" } }
+</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="panel">
+  <h3>Avatar</h3>
+  <select id="avatarSel"></select>
+  <h3>Garment</h3>
+  <select id="garmentSel"></select>
+  <input type="file" id="fileIn" accept=".glb" title="or drop / choose a .glb for the garment">
+  <div class="row"><label>Opacity</label><input type="range" id="gOpacity" min="0.1" max="1" step="0.05" value="1"><output></output></div>
+  <button id="placeBtn">Put garment on the avatar (first guess)</button>
+  <h3>Garment: place by hand</h3>
+  <div class="row"><label>Scale</label><input type="range" id="gScale" min="0.2" max="3" step="0.005" value="1"><output></output></div>
+  <div class="row"><label>Left/right</label><input type="range" id="gX" min="-30" max="30" step="0.1" value="0"><output></output></div>
+  <div class="row"><label>Up/down</label><input type="range" id="gY" min="-40" max="40" step="0.1" value="0"><output></output></div>
+  <div class="row"><label>Front/back</label><input type="range" id="gZ" min="-30" max="30" step="0.1" value="0"><output></output></div>
+  <div class="row"><label>Stretch W</label><input type="range" id="gSX" min="0.6" max="1.6" step="0.005" value="1"><output></output></div>
+  <h3>View</h3>
+  <div class="row"><label></label><button id="viewF">Front</button><button id="viewS">Side</button><button id="viewB">Back</button></div>
+  <div class="row"><label>Wireframe</label><input type="checkbox" id="wire"></div>
+  <h3>Info</h3>
+  <div id="info">loading...</div>
+  <div id="msg"></div>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const $ = (id) => document.getElementById(id);
+const msg = (t) => { $('msg').textContent = t || ''; };
+const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x2b2f36);
+const camera = new THREE.PerspectiveCamera(30, 1, 0.05, 50);
+const controls = new OrbitControls(camera, renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x555566, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+sun.position.set(2, 3, 3); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -2, right: 2, top: 2.5, bottom: -0.5 });
+scene.add(sun);
+const floor = new THREE.Mesh(new THREE.CircleGeometry(1.2, 48), new THREE.MeshStandardMaterial({ color: 0x3a3f4a, roughness: 1 }));
+floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
+
+const loader = new GLTFLoader();
+let avatar = null, garment = null, garmentBase = null; // garmentBase = size/centre of the garment as loaded
+const wrap = new THREE.Group(); scene.add(wrap);
+const garmentHolder = new THREE.Group(); scene.add(garmentHolder);
+
+function resize() { const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+
+function box(o) { return new THREE.Box3().setFromObject(o); }
+function prep(root, isGarment) {
+  let tris = 0;
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true; o.receiveShadow = true;
+    tris += (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3;
+    for (const m of [].concat(o.material)) { if (isGarment) m.side = THREE.DoubleSide; m.transparent = isGarment; }
+  });
+  return Math.round(tris);
+}
+const load = (url) => new Promise((res, rej) => loader.load(url, (g) => res(g.scene), undefined, rej));
+
+function frame() {
+  if (!avatar) return;
+  const b = box(avatar), h = b.max.y - b.min.y;
+  controls.target.set(0, h * 0.52, 0);
+  setView(0);
+}
+function setView(angle) {
+  const b = avatar ? box(avatar) : null, h = b ? b.max.y - b.min.y : 1.7, d = h * 2.6;
+  camera.position.set(Math.sin(angle) * d, h * 0.55, Math.cos(angle) * d);
+  controls.update();
+}
+$('viewF').onclick = () => setView(0); $('viewS').onclick = () => setView(Math.PI / 2); $('viewB').onclick = () => setView(Math.PI);
+$('wire').onchange = (e) => scene.traverse((o) => { if (o.isMesh) for (const m of [].concat(o.material)) m.wireframe = e.target.checked; });
+
+function info() {
+  const parts = [];
+  if (avatar) { const b = box(avatar); parts.push(`Avatar: height ${(b.max.y - b.min.y).toFixed(2)} m, width ${(b.max.x - b.min.x).toFixed(2)} m, ${avatar.userData.tris.toLocaleString()} triangles`); }
+  if (garment) { const b = box(garment); parts.push(`Garment: height ${(b.max.y - b.min.y).toFixed(2)} m, width ${(b.max.x - b.min.x).toFixed(2)} m, ${garment.userData.tris.toLocaleString()} triangles`); }
+  $('info').textContent = parts.join('\n') || 'no model loaded';
+}
+
+async function setAvatar(url) {
+  if (avatar) wrap.remove(avatar);
+  avatar = null; msg('loading avatar...');
+  try {
+    avatar = await load(url);
+    avatar.userData.tris = prep(avatar, false);
+    const b = box(avatar); avatar.position.y -= b.min.y; // feet on the floor
+    wrap.add(avatar); frame(); msg('');
+  } catch (e) { msg('avatar: ' + (e.message || e)); }
+  info();
+}
+async function setGarment(src) {
+  if (garment) garmentHolder.remove(garment);
+  garment = null; garmentBase = null;
+  if (!src) { info(); return; }
+  msg('loading garment...');
+  try {
+    garment = await load(src);
+    garment.userData.tris = prep(garment, true);
+    const b = box(garment), c = b.getCenter(new THREE.Vector3());
+    garment.position.sub(c); // centre on the origin; the holder moves/scales it
+    garmentBase = { h: b.max.y - b.min.y, w: b.max.x - b.min.x };
+    garmentHolder.add(garment); place(); msg('');
+  } catch (e) { msg('garment: ' + (e.message || e)); }
+  info();
+}
+function place() {
+  if (!avatar || !garment) return;
+  const b = box(avatar), H = b.max.y - b.min.y;
+  const s = +$('gScale').value, sx = +$('gSX').value;
+  garmentHolder.scale.set(s * sx, s, s);
+  garmentHolder.position.set(+$('gX').value / 100, H * 0.66 + +$('gY').value / 100, +$('gZ').value / 100);
+  garment.traverse((o) => { if (o.isMesh) for (const m of [].concat(o.material)) m.opacity = +$('gOpacity').value; });
+}
+for (const id of ['gScale', 'gX', 'gY', 'gZ', 'gSX', 'gOpacity']) {
+  $(id).oninput = () => { $(id).nextElementSibling.textContent = (+$(id).value).toFixed(id === 'gScale' || id === 'gSX' ? 3 : 1); place(); };
+  $(id).nextElementSibling.textContent = (+$(id).value).toFixed(id === 'gScale' || id === 'gSX' ? 3 : 1);
+}
+$('placeBtn').onclick = () => {
+  if (!avatar || !garment) return;
+  const H = box(avatar).max.y - box(avatar).min.y;
+  // first guess: a jacket is about 40% of the body height; its centre sits near the chest/waist
+  const s = (H * 0.40) / garmentBase.h;
+  $('gScale').value = s; $('gSX').value = 1; $('gX').value = 0; $('gY').value = 0; $('gZ').value = 0;
+  for (const id of ['gScale', 'gSX', 'gX', 'gY', 'gZ']) $(id).dispatchEvent(new Event('input'));
+};
+
+$('fileIn').onchange = (e) => { const f = e.target.files[0]; if (f) { setGarment(URL.createObjectURL(f)); $('garmentSel').value = ''; } };
+addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', (e) => { e.preventDefault(); const f = [...e.dataTransfer.files].find((x) => /\.glb$/i.test(x.name)); if (f) { setGarment(URL.createObjectURL(f)); $('garmentSel').value = ''; } });
+
+(async () => {
+  let jobs = [];
+  try { jobs = await (await fetch('../assets/3d-test/jobs.json', { cache: 'reload' })).json(); } catch { /* no jobs yet */ }
+  const label = (j) => `${j.job_id.slice(0, 8)} · ${j.kind} · ${(j.prompt || '').slice(0, 38)}`;
+  $('avatarSel').innerHTML = jobs.map((j) => `<option value="${j.job_id}">${label(j)}</option>`).join('');
+  $('garmentSel').innerHTML = '<option value="">(no garment)</option>' + jobs.map((j) => `<option value="${j.job_id}">${label(j)}</option>`).join('');
+  const q = new URLSearchParams(location.search);
+  const av = q.get('avatar') || jobs[0]?.job_id, ga = q.get('garment');
+  if (av) { $('avatarSel').value = av; await setAvatar(`../assets/3d-test/${av}.glb`); }
+  if (ga) { $('garmentSel').value = ga; await setGarment(`../assets/3d-test/${ga}.glb`); }
+  $('avatarSel').onchange = () => setAvatar(`../assets/3d-test/${$('avatarSel').value}.glb`);
+  $('garmentSel').onchange = () => setGarment($('garmentSel').value ? `../assets/3d-test/${$('garmentSel').value}.glb` : null);
+  if (!jobs.length) $('info').textContent = 'No jobs in assets/3d-test/jobs.json yet.';
+})();
+
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+</script>
+</body>
+</html>

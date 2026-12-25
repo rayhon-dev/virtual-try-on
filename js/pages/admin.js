@@ -4,9 +4,15 @@
  * default size chart filling, validation, IndexedDB storage, and file downloads.
  */
 
-import { cleanGarmentImage, hasTransparentBackground, magicEraseRegion, medianGarmentColor, removeCuffSkin, closeThinSlits, defringeEdges } from '../core/garmentImage.js';
+import { cleanGarmentImage, hasTransparentBackground, magicEraseRegion, medianGarmentColor, removeCuffSkin, isSkinTone, closeThinSlits, defringeEdges } from '../core/garmentImage.js';
 import { buildChart, checkChartSanity, parseSizeChartText } from '../core/chartBuilder.js';
 import { checkAnchors } from '../core/anchorCheck.js';
+import { analyzeGarmentPhoto, readSizeChartImage, chartFromExtraction, completeWithTemplate, chartPlausibility, chartFromKnownSize, bodyChestsFromSizeNumbers, chartFromBodyChests, FIT_EASE_CM, buildDressingPrompt, chooseSuitColor, detectSuitColor, suitClashes, setGeminiProgressHandler } from '../core/garmentAI.js';
+import { buildSample, saveSample, countSamples, exportSamples } from '../core/trainingData.js';
+import { findA4Corners, rectify, garmentMask, suggestPoints, measurementsFromPoints, chestHemWarning, sleeveWarning, shoulderWarning } from '../core/photoMeasure.js';
+import { analyzeSheet, makeSteadyCounter } from '../core/cameraGuide.js';
+import { normalizeLabel, isSizeLabel, sortLabels, orderedSizeNames, templateRowFor } from '../core/sizeLabels.js';
+import { loadGeminiApiKey } from '../core/avatarGen.js';
 import {
   listCustomGarments,
   saveCustomGarment,
@@ -83,7 +89,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   await loadDefaultCharts();
   await loadCatalogGarments();
   await refreshSavedList();
-  document.getElementById('export-catalog-btn')?.addEventListener('click', handleExportCatalog);
   setupUIEventListeners();
   setupAnchorCanvas();
   updateAnchorPrompt();
@@ -117,39 +122,6 @@ async function loadCatalogGarments() {
 }
 
 // Refresh saved custom garments list
-/**
- * Export every garment saved in this browser (IndexedDB) into ONE file, catalog-export.json,
- * with each image embedded as a data URL. tools/import-catalog.mjs turns it into
- * assets/garments/<id>.png + entries in data/garments.json, so the published site shows the
- * garments to every visitor (IndexedDB is per browser).
- */
-async function handleExportCatalog() {
-  const btn = document.getElementById('export-catalog-btn');
-  try {
-    if (btn) { btn.disabled = true; btn.textContent = 'Exporting…'; }
-    const garments = await listCustomGarments();
-    const out = [];
-    for (const g of garments) {
-      const rec = await getCustomGarment(g.id);
-      if (!rec || !rec.imageBlob) continue;
-      const dataUrl = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(rec.imageBlob); });
-      const { imageBlob, image, refImage, ...meta } = rec;
-      out.push({ ...meta, imageDataUrl: dataUrl });
-    }
-    const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), garments: out })], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'catalog-export.json';
-    document.body.appendChild(a); a.click(); a.remove();
-    if (btn) btn.textContent = `✓ Exported ${out.length} garments`;
-  } catch (err) {
-    console.error(err);
-    alert('Export failed: ' + (err.message || err));
-    if (btn) btn.textContent = '⬇ Export all garments for publishing';
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
 
 async function refreshSavedList() {
   try {
@@ -219,7 +191,6 @@ function setupUIEventListeners() {
   const keepOriginalBtn = document.getElementById('keep-original-btn');
   const fillChartBtn = document.getElementById('fill-default-chart-btn');
   const saveBtn = document.getElementById('save-garment-btn');
-  const downloadBtn = document.getElementById('download-files-btn');
   const sleeveSelect = document.getElementById('garment-sleeve-type');
 
   selectBtn.addEventListener('click', () => fileInput.click());
@@ -555,6 +526,10 @@ function setupUIEventListeners() {
     clearRefBtn.addEventListener('click', handleClearRefImage);
   }
 
+  initChartTable();
+  initAiAutofill();
+  initPhotoMeasure();
+
   // Phase 7: Cut garment directly from worn reference
   const cutGarmentBtn = document.getElementById('cut-garment-btn');
   if (cutGarmentBtn) {
@@ -566,7 +541,6 @@ function setupUIEventListeners() {
 
   // Save & Export handlers
   saveBtn.addEventListener('click', handleSaveGarment);
-  downloadBtn.addEventListener('click', handleDownloadFiles);
 }
 
 /**
@@ -748,6 +722,9 @@ async function handleRefImageSelected(e) {
   const fileNameLabel = document.getElementById('ref-file-name');
   if (fileNameLabel) fileNameLabel.textContent = file.name;
 
+  state.detectedSuit = null;
+  aiAnalyzeWorn(file); // categories + chart fill in parallel with pose detection
+
   const statusEl = document.getElementById('ref-pose-status');
   statusEl.style.display = 'block';
   statusEl.className = 'notice-banner';
@@ -760,6 +737,9 @@ async function handleRefImageSelected(e) {
   const img = new Image();
   img.onload = async () => {
     state.refImage = img;
+    // The cut removes the suit colour: learn it from the picture itself (green or magenta mannequin).
+    const suit = detectSuitFromImage(img);
+    if (suit) { state.detectedSuit = suit; setFormValue('cut-legs-select', suit); }
     try {
       const landmarker = await getAdminPoseLandmarker();
       const poseResult = landmarker.detect(img);
@@ -1065,7 +1045,7 @@ function updateTemplateRefSectionVisibility() {
  *
  * @param {HTMLImageElement|HTMLCanvasElement} refImg - Full-resolution worn reference image
  * @param {object} options
- * @param {string} options.mannequinLegs - 'black' | 'green'
+ * @param {string} options.mannequinLegs - 'black' | 'green' | 'magenta'
  * @param {boolean} options.garmentIsWhite - whether garment is white/very light
  * @param {string} options.neckline - 'closed' | 'openV'
  * @returns {Promise<HTMLCanvasElement>} Clean garment PNG canvas on exact same frame
@@ -1074,6 +1054,9 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
   const mannequinLegs = options.mannequinLegs || 'black';
   const garmentIsWhite = Boolean(options.garmentIsWhite);
   const neckline = options.neckline || 'closed';
+  // Coloured chroma-key suit: the suit itself is removed by colour, so the old "white T-shirt" / "light colourless"
+  // rules (made for a white-shirt mannequin) are not needed and would erase cream plackets, ribbing and cuffs.
+  const keySuit = (mannequinLegs === 'green' || mannequinLegs === 'magenta');
 
   const landmarker = await getAdminPoseLandmarker();
   const poseResult = landmarker.detect(refImg);
@@ -1270,7 +1253,8 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
         const r = data[pIdx], g = data[pIdx + 1], b = data[pIdx + 2];
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
         const notNearWhite = !(r > 215 && g > 215 && b > 215);
-        const isSkin = (r > b + 18) && (r >= g) && (lum > 60) && notNearWhite;
+        // by HUE (see isSkinTone): pale skin edges are removed, cream/ivory garment parts (plackets, ribbing, cuffs) stay
+        const isSkin = (r > b + 14) && (lum > 60) && notNearWhite && isSkinTone(r, g, b);
         if (isSkin) {
           alpha[idx] = 0;
         }
@@ -1281,7 +1265,7 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
   // Step 2d: Remove the mannequin's white T-shirt
   // Unless "Garment is white" is checked: for pixels in torso area (between shoulders 11/12 and hips 23/24, inside torso x-range),
   // remove near-white low-saturation pixels: min(R,G,B) > 200 and max(R,G,B) - min(R,G,B) < 22.
-  if (!garmentIsWhite) {
+  if (!garmentIsWhite && !keySuit) {
     const torsoTopY = (p11 && p12) ? Math.min(p11.y, p12.y) : shoulderY;
     const torsoBottomY = (p23 && p24) ? Math.max(p23.y, p24.y) : H * 0.75;
     const torsoMinX = Math.min(
@@ -1325,13 +1309,24 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
   // - If "Black leggings": remove dark low-saturation pixels (luminance < 45 and max(R,G,B) - min(R,G,B) < 25)
   // - If "Green leggings": remove green-screen pixels (G > R + 40 and G > B + 40, plus any green spill: G > 100 and G > R * 1.15 and G > B * 1.15 anywhere on the canvas)
   const hipLineY = (p23 && p24) ? Math.min(p23.y, p24.y) : ((p11 && p12) ? shoulderY + 45 * pxPerCm : H * 0.55);
-  const isGreen = (mannequinLegs === 'green');
+  const isGreen = (mannequinLegs === 'green' || mannequinLegs === 'magenta'); // chroma-key suit (name kept)
+  const isMagenta = (mannequinLegs === 'magenta');
   const waistLineY = (p23 && p24 && p11 && p12) ? shoulderY + 0.62 * (hipLineY - shoulderY) : hipLineY;
   const lengthStyle = options.lengthStyle || 'regular';
   const garmentRGBForLegs = medianGarmentColor(data, alpha, W, H);
   const garmentLumForLegs = 0.299 * garmentRGBForLegs[0] + 0.587 * garmentRGBForLegs[1] + 0.114 * garmentRGBForLegs[2];
   // Studio-lit black leggings are often lum 45-70; use a higher threshold when the garment itself isn't pitch black.
   const blackLegLumMax = garmentLumForLegs > 85 ? 75 : 58;
+  // Studio background colour (corner patches), used to drop background seen between the legs below the hem.
+  const bgRGB = (() => {
+    let r = 0, g = 0, b = 0, n = 0;
+    for (const [cx, cy] of [[0, 0], [W - 14, 0], [0, H - 14], [W - 14, H - 14]]) {
+      for (let y = cy; y < cy + 14; y++) for (let x = cx; x < cx + 14; x++) { const i = (y * W + x) * 4; r += data[i]; g += data[i + 1]; b += data[i + 2]; n++; }
+    }
+    return [r / n, g / n, b / n];
+  })();
+  const legGapX = (p23 && p24) ? (p23.x + p24.x) / 2 : W / 2;
+  const legGapHalf = (p23 && p24) ? Math.abs(p23.x - p24.x) * 0.9 : W * 0.15;
   const p25 = getPt(25), p26 = getPt(26);
   const kneeY = (p25 && p26) ? Math.min(p25.y, p26.y) : (hipLineY + 35 * pxPerCm);
   const nonLongCutoffY = (lengthStyle !== 'long') ? Math.min(kneeY - 5 * pxPerCm, hipLineY + 22 * pxPerCm) : H + 100;
@@ -1356,19 +1351,34 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
         // which the old "G > 100" test kept (browser check: dark green strips left on the legs).
         const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
         const sat = mx ? (mx - mn) / mx : 0;
-        const greenDominant = g === mx && g - Math.max(r, b) > 12;
-        if (greenDominant && sat > 0.22 && mx > 25) {
+        // Green suit: G is the largest channel. Magenta suit: G is the SMALLEST and both R and B are above it.
+        const suitDominant = isMagenta
+          ? (g === mn && Math.min(r, b) - g > 12)
+          : (g === mx && g - Math.max(r, b) > 12);
+        if (suitDominant && sat > 0.22 && mx > 25) {
           alpha[idx] = 0;
           continue;
         }
         // Below the hips nothing but the garment's hem can remain: background seen between the
         // legs (light, colourless) is removed too (unless the garment itself is white).
-        if (belowHip && !garmentIsWhite && mn > 150 && mx - mn < 28) {
+        if (keySuit) {
+          // only pixels that really look like the studio background (not cream/white garment parts)
+          // only in the band between the legs: the hands (and cream cuffs) hang at thigh level further out
+          if (belowHip) {
+            const dBg = Math.hypot(r - bgRGB[0], g - bgRGB[1], b - bgRGB[2]);
+            const inGap = Math.abs(x - legGapX) < legGapHalf;
+            // outside the band (gaps between arm and body at the hem) only COLOURLESS grey counts: cream cuffs are warm (chroma >= ~15)
+            if (dBg < 20 && (inGap || (dBg < 14 && mx - mn < 12))) { alpha[idx] = 0; continue; }
+          }
+        } else if (belowHip && !garmentIsWhite && mn > 150 && mx - mn < 28) {
           alpha[idx] = 0;
           continue;
         }
-        // Despill: green light reflected on the garment edges -> clamp G to the other channels.
-        if (g > Math.max(r, b)) data[pIdx + 1] = Math.max(r, b);
+        // Despill: suit light reflected on the garment edges -> pull the suit channel(s) back to the others.
+        if (isMagenta) {
+          const excess = Math.min(r, b) - g;
+          if (excess > 0) { data[pIdx] = r - excess * 0.8; data[pIdx + 2] = b - excess * 0.8; }
+        } else if (g > Math.max(r, b)) data[pIdx + 1] = Math.max(r, b);
       } else {
         // Black leggings can show through a front opening above the hips (e.g. a cardigan split),
         // so start at the waist line for the black option.
@@ -1405,6 +1415,37 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
       cuffSegs.push([{ x: wr.x - ux * 10 * pxPerCm, y: wr.y - uy * 10 * pxPerCm }, tip, Math.max(16, 4.8 * pxPerCm)]);
     }
     removeCuffSkin(alpha, data, W, H, cuffSegs, garmentRGB);
+
+    // Beyond the cuff, whatever differs strongly from the colour of the cuff itself is the hand (any skin tone, shadows,
+    // highlights, nails), not the garment. The reference is the sleeve end just above the wrist (it includes a cream cuff
+    // on a green sleeve), so this does not depend on hue. Only from 1.5 cm below the wrist, with a high threshold.
+    if (keySuit) {
+      for (const [wr, el] of [[p16, p14], [p15, p13]]) {
+        if (!wr || !el) continue;
+        const l = Math.hypot(wr.x - el.x, wr.y - el.y) || 1;
+        const ux = (wr.x - el.x) / l, uy = (wr.y - el.y) / l;
+        const inBox = (x, y, a0, a1, half) => {
+          const dx = x - wr.x, dy = y - wr.y;
+          const along = dx * ux + dy * uy, perp = Math.abs(-dx * uy + dy * ux);
+          return along >= a0 * pxPerCm && along <= a1 * pxPerCm && perp <= half * pxPerCm;
+        };
+        const ys = Math.max(0, Math.floor(wr.y - 4 * pxPerCm)), ye = Math.min(H - 1, Math.ceil(wr.y + 16 * pxPerCm));
+        const xs = Math.max(0, Math.floor(wr.x - 10 * pxPerCm)), xe = Math.min(W - 1, Math.ceil(wr.x + 10 * pxPerCm));
+        const R = [], G = [], B = [];
+        for (let y = ys; y <= ye; y++) for (let x = xs; x <= xe; x++) {
+          if (alpha[y * W + x] && inBox(x, y, -3, 0, 3.5)) { const i = (y * W + x) * 4; R.push(data[i]); G.push(data[i + 1]); B.push(data[i + 2]); }
+        }
+        if (R.length < 30) continue;
+        const med = (a) => { a.sort((u, v) => u - v); return a[a.length >> 1]; };
+        const ref = [med(R), med(G), med(B)];
+        for (let y = ys; y <= ye; y++) for (let x = xs; x <= xe; x++) {
+          const k = y * W + x;
+          if (!alpha[k] || !inBox(x, y, 1.5, 14, 5)) continue;
+          const i = k * 4;
+          if (Math.hypot(data[i] - ref[0], data[i + 1] - ref[1], data[i + 2] - ref[2]) > 95) alpha[k] = 0;
+        }
+      }
+    }
 
     // Repair shallow hand-shaped notches on long-coat skirts when the mannequin's fingers
     // overlap the outer edge of the coat below the cuff. Only runs when garment pixels exist
@@ -1473,6 +1514,25 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
     }
   }
 
+  // Step 2e3: debris under the hem. Between the legs, below the garment's lower edge, a few stray pixels can survive
+  // (leg shadow, background). In the central band, everything below the first row where the garment ends is removed;
+  // the sleeves (outside the band) are untouched. Only for regular/cropped garments and only if the garment was seen in the band.
+  if (keySuit && lengthStyle !== 'long' && p23 && p24) {
+    const cx = (p23.x + p24.x) / 2, half = Math.max(8, Math.abs(p23.x - p24.x) * 0.35);
+    const x0 = Math.max(0, Math.round(cx - half)), x1 = Math.min(W - 1, Math.round(cx + half));
+    const bandW = x1 - x0 + 1;
+    let seen = false, cutY = -1;
+    for (let y = Math.max(0, Math.round(shoulderY + 10 * pxPerCm)); y < H; y++) {
+      let n = 0;
+      for (let x = x0; x <= x1; x++) if (alpha[y * W + x] > 0) n++;
+      if (n / bandW >= 0.12) seen = true;
+      else if (seen) { cutY = y; break; }
+    }
+    if (seen && cutY > 0) {
+      for (let y = cutY; y < H; y++) for (let x = x0; x <= x1; x++) alpha[y * W + x] = 0;
+    }
+  }
+
   // Step 2f: Clean up:
   // 1. Morphological open then close (2px radius) on alpha channel
   function separableFilter(src, isMin, radius) {
@@ -1511,6 +1571,19 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
   a = separableFilter(a, false, 2);
   a = separableFilter(a, false, 2);
   a = separableFilter(a, true, 2);
+
+  // 1b. Around the sleeve ends only: remove THIN threads (finger edge, hair-thin leftovers) with a stronger opening.
+  // Cuffs are many pixels wide, so they survive; elsewhere the cut is untouched.
+  if (keySuit) {
+    const rr = Math.max(3, Math.round(0.45 * pxPerCm));
+    const opened = separableFilter(separableFilter(a, true, rr), false, rr);
+    for (const wr of [p15, p16]) {
+      if (!wr) continue;
+      const x0 = Math.max(0, Math.round(wr.x - 8 * pxPerCm)), x1 = Math.min(W - 1, Math.round(wr.x + 8 * pxPerCm));
+      const y0 = Math.max(0, Math.round(wr.y - 2 * pxPerCm)), y1 = Math.min(H - 1, Math.round(wr.y + 12 * pxPerCm));
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) a[y * W + x] = Math.min(a[y * W + x], opened[y * W + x]);
+    }
+  }
 
   // 2. Connected-component check: keep only components that overlap the torso bounding box
   // (landmarks 11, 12, 23, 24) or are larger than 0.5% of the garment area
@@ -1579,6 +1652,81 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
       if (!overlapsTorso && tail < minAreaThreshold) {
         for (let i = 0; i < tail; i++) {
           a[queue[i]] = 0;
+        }
+      }
+    }
+  }
+
+  // 2a2. Enclosed holes. A transparent area completely surrounded by garment (not connected to the image border) is an
+  // artifact (a shiny button read as skin/suit, a highlight...): a real garment has no such holes in the cut.
+  // Restore the original pixels there, except pixels that really have the suit colour. Only for the coloured suits.
+  if (keySuit) {
+    const outside = new Uint8Array(W * H);
+    let qh = 0, qt = 0;
+    const push = (n) => { if (a[n] === 0 && !outside[n]) { outside[n] = 1; queue[qt++] = n; } };
+    for (let x = 0; x < W; x++) { push(x); push((H - 1) * W + x); }
+    for (let y = 0; y < H; y++) { push(y * W); push(y * W + W - 1); }
+    while (qh < qt) {
+      const c = queue[qh++], cx = c % W;
+      if (cx > 0) push(c - 1);
+      if (cx < W - 1) push(c + 1);
+      if (c >= W) push(c - W);
+      if (c < W * (H - 1)) push(c + W);
+    }
+    let area = 0;
+    for (let i = 0; i < W * H; i++) if (a[i] > 0) area++;
+    // Label enclosed holes. A hole that is mostly studio-background grey is a gap between arm and body (leave it empty);
+    // anything else (a shiny button, a highlight misread as skin/suit) is restored.
+    const hole = new Int32Array(W * H);   // component id + 1
+    let nComp = 0;
+    const isBgLike = (i) => {
+      const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2];
+      return Math.hypot(r - bgRGB[0], g - bgRGB[1], b - bgRGB[2]) < 32 && Math.max(r, g, b) - Math.min(r, g, b) < 16;
+    };
+    const comps = [];
+    let totalHole = 0;
+    for (let i0 = 0; i0 < W * H; i0++) {
+      if (a[i0] !== 0 || outside[i0] || hole[i0]) continue;
+      nComp++;
+      const pix = [i0]; hole[i0] = nComp;
+      for (let h = 0; h < pix.length; h++) {
+        const c = pix[h], cx = c % W;
+        for (const n of [cx > 0 ? c - 1 : -1, cx < W - 1 ? c + 1 : -1, c >= W ? c - W : -1, c < W * (H - 1) ? c + W : -1]) {
+          if (n >= 0 && a[n] === 0 && !outside[n] && !hole[n]) { hole[n] = nComp; pix.push(n); }
+        }
+      }
+      comps.push(pix); totalHole += pix.length;
+    }
+    if (totalHole < area * 0.04) {
+      for (const pix of comps) {
+        let bg = 0;
+        for (const i of pix) if (isBgLike(i)) bg++;
+        if (bg / pix.length > 0.6) continue;           // a background gap: stays empty
+        for (const i of pix) {
+          const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2];
+          const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+          const sat = mx ? (mx - mn) / mx : 0;
+          const suitLike = isMagenta ? (g === mn && Math.min(r, b) - g > 12 && sat > 0.22) : (g === mx && g - Math.max(r, b) > 12 && sat > 0.22);
+          if (!suitLike) a[i] = 255;
+        }
+      }
+    }
+
+    // Rim clean-up: background grey seen through thin gaps (arm/body at the hem, under the cuffs) is colourless and light;
+    // it sits on the OUTER edge of the cut. Remove such pixels within ~5 px of the outside. Cream/ivory parts have chroma
+    // >= ~15 and interior parts (buttons, zips) are far from the outside, so both stay. Not for white garments.
+    if (!garmentIsWhite) {
+      const RIM = 5;
+      for (let y = RIM; y < H - RIM; y++) {
+        for (let x = RIM; x < W - RIM; x++) {
+          const k = y * W + x;
+          if (a[k] === 0) continue;
+          const r = data[k * 4], g = data[k * 4 + 1], b = data[k * 4 + 2];
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          if (lum < 150 || Math.max(r, g, b) - Math.min(r, g, b) >= 14) continue;
+          let nearOut = false;
+          for (let dy = -RIM; dy <= RIM && !nearOut; dy++) for (let dx = -RIM; dx <= RIM; dx++) { if (outside[(y + dy) * W + x + dx]) { nearOut = true; break; } }
+          if (nearOut) a[k] = 0;
         }
       }
     }
@@ -2538,9 +2686,616 @@ function validateAndDisplayAnchors() {
   return result.valid;
 }
 
+
+// --- AI auto-fill (categories + size chart + dressing prompt). Logic lives in js/core/garmentAI.js ---
+const AI_ENUM_IDS = {
+  category: 'garment-category', type: 'garment-type', gender: 'garment-gender', designFit: 'garment-design-fit',
+  sleeveType: 'garment-sleeve-type', sleeveStyle: 'garment-sleeve-style', lengthStyle: 'garment-length-style', neckline: 'cut-neckline-select',
+};
+const aiState = { chart: null, fields: null, runId: 0 };
+
+function aiStatus(msg, kind = 'notice', id = 'ai-status') {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.className = kind === 'error' ? 'error-banner' : kind === 'success' ? 'success-banner' : 'notice-banner';
+  el.textContent = msg;
+  el.style.display = msg ? 'block' : 'none';
+}
+
+/** Base64 of the picture, shrunk so its longest side is at most maxSide px (a 2000 px photo is 1-2 MB; the AI does not need it). */
+async function aiFileToBase64(file, maxSide = 1024) {
+  try {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    aiFileToBase64.mime = 'image/jpeg';
+    return c.toDataURL('image/jpeg', 0.85).split(',')[1];
+  } catch (_) {
+    aiFileToBase64.mime = file.type || 'image/png';
+    return await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).split(',')[1]);
+      r.onerror = reject;
+      r.readAsDataURL(file);
+    });
+  }
+}
+
+function aiEnums() {
+  const out = {};
+  for (const [field, id] of Object.entries(AI_ENUM_IDS)) {
+    out[field] = [...(document.getElementById(id)?.options || [])].map((o) => o.value);
+  }
+  return out;
+}
+
+function setFormValue(id, value) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (el.type === 'checkbox') el.checked = Boolean(value); else el.value = value;
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function aiIsLight(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const lum = 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
+  return lum > 205;
+}
+
+function aiApplyFields(a) {
+  const f = a.fields;
+  for (const [field, id] of Object.entries(AI_ENUM_IDS)) setFormValue(id, f[field]);
+  if (f.name) setFormValue('garment-name', f.name);
+  setFormValue('garment-belted', f.belted);
+  setFormValue('garment-gathered-hem', f.gatheredHem);
+  setFormValue('garment-stretch', f.stretch);
+  if (f.colorHex) {
+    setFormValue('garment-color', f.colorHex);
+    setFormValue('cut-garment-white', aiIsLight(f.colorHex));
+  }
+  if (!state.detectedSuit) setFormValue('cut-legs-select', document.getElementById('mannequin-suit')?.value || 'green'); // else: measured from the worn photo
+  syncMannequinTorso();
+  checkTorsoValue();
+  // Yellow outline on every field the model was not sure about, so the admin knows where to look.
+  for (const [field, id] of Object.entries(AI_ENUM_IDS)) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    // Gender picks the template chart and the mannequin torso, so it gets a stricter check (and 'unisex' is always doubtful).
+    const low = field === 'gender' ? (a.confidence[field] < 0.9 || a.fields.gender === 'unisex') : a.confidence[field] < 0.75;
+    el.style.outline = low ? '2px solid #e0a800' : '';
+    el.title = low ? `AI is not sure (${Math.round(a.confidence[field] * 100)}%): please check` : '';
+  }
+}
+
+function aiRenderResult(a, chartInfo) {
+  const el = document.getElementById('ai-result');
+  if (!el) return;
+  const rows = Object.keys(AI_ENUM_IDS).map((field) => {
+    const c = Math.round(a.confidence[field] * 100);
+    const color = c >= 75 ? '#2e7d32' : '#b26a00';
+    return `<span style="display:inline-block;margin:2px 10px 2px 0;">${field}: <strong>${a.fields[field]}</strong> <span style="color:${color}">${c}%</span></span>`;
+  }).join('');
+  const notes = [...a.warnings, a.notes].filter(Boolean).map((n) => `<div class="muted">• ${n}</div>`).join('');
+  el.innerHTML = `<div>${rows}</div>${notes}${chartInfo ? `<div style="margin-top:6px;">${chartInfo}</div>` : ''}`;
+  el.style.display = 'block';
+}
+
+function aiTemplateSizes() {
+  const g = document.getElementById('garment-gender').value;
+  const t = document.getElementById('garment-type').value;
+  const c = document.getElementById('garment-category').value;
+  const { template } = resolveDefaultTemplate(g, t, c);
+  if (!template?.sizes) return null;
+  return buildChart(template, state.chartModifiers || {}, {
+    designFit: document.getElementById('garment-design-fit')?.value || 'regular',
+    lengthStyle: document.getElementById('garment-length-style')?.value || 'regular',
+    sleeveType: document.getElementById('garment-sleeve-type')?.value || 'long',
+    stretch: parseFloat(document.getElementById('garment-stretch')?.value) || 0,
+    type: t,
+    gatheredHem: Boolean(document.getElementById('garment-gathered-hem')?.checked),
+  });
+}
+
+function aiSetChart(sizes, order, chartType, note) {
+  populateSizeChartTable(sizes, order);
+  state.chartDirty = false;
+  const typeEl = document.getElementById('garment-chart-type');
+  if (typeEl) typeEl.value = chartType;
+  const noteEl = document.getElementById('chart-fill-note');
+  if (noteEl) { noteEl.textContent = note; noteEl.style.display = 'block'; }
+  validateSizeChart();
+}
+
+async function aiFillChartFromImage(apiKey) {
+  const tpl = aiTemplateSizes();
+  const ext = await readSizeChartImage({ apiKey, imageBase64: await aiFileToBase64(aiState.chart, 1800), mimeType: 'image/jpeg' });
+  const numeric = bodyChestsFromSizeNumbers(ext);
+  if (numeric) {
+    const fit = document.getElementById('garment-design-fit')?.value || 'regular';
+    const r = chartFromBodyChests(numeric, tpl || {}, fit);
+    aiSetChart(r.sizes, r.order, 'estimated',
+      `The shop gives only clothing size numbers (${r.order.map((l) => `${l} = ${numeric.bodyChests[l] / 2}`).join(', ')}). Body chest = number x 2, garment chest = body chest + ${r.ease} cm (${fit} fit); other columns estimated from the template. Expected error about 3-4 cm: check the numbers.`);
+    return `No centimetres in the picture: chart calculated from the size numbers (${r.order.join(', ')}), ${fit} fit (+${r.ease} cm).`;
+  }
+  const parsed = chartFromExtraction(ext);
+  if (!parsed.usable) return `Chart screenshot: ${parsed.warnings.join(' ')} Template estimate used instead.`;
+  const done = completeWithTemplate(parsed.sizes, tpl || {}, parsed.order);
+  const warns = [...parsed.warnings, ...chartPlausibility(done.sizes, null, parsed.order)];
+  const est = Object.values(done.estimated).flat();
+  aiSetChart(done.sizes, parsed.order, est.length ? 'estimated' : 'official',
+    `Read from the shop chart screenshot (${parsed.kind} table), sizes: ${parsed.order.join(', ')}${est.length ? '; columns missing in the picture were estimated from the template' : ''}. Compare with the picture.`);
+  return `Chart read from screenshot: ${parsed.order.join(', ')}.${warns.length ? ' Check: ' + warns.join(' ') : ''}`;
+}
+
+/** The standard mannequins have a fixed torso length (shoulder-to-hip): female 46 cm, male 50 cm. */
+const STANDARD_TORSO_CM = { female: 46, male: 50, unisex: 50 };
+function syncMannequinTorso() {
+  const el = document.getElementById('garment-mannequin-torso');
+  const gender = document.getElementById('garment-gender')?.value;
+  if (el && STANDARD_TORSO_CM[gender]) el.value = STANDARD_TORSO_CM[gender];
+}
+function checkTorsoValue() {
+  const hint = document.getElementById('torso-hint');
+  const v = parseFloat(document.getElementById('garment-mannequin-torso')?.value);
+  if (!hint) return;
+  const odd = !(v >= 42 && v <= 56);
+  hint.textContent = odd ? `⚠ ${v || '?'} cm is not a normal torso: the garment will be drawn at the wrong size. Standard: female 46, male 50.` : '(standard mannequin: female 46, male 50 cm; set automatically from Gender)';
+  hint.style.color = odd ? '#b00020' : '';
+}
+
+/** Runs automatically when the worn reference photo is chosen: fills categories (and the template chart). */
+async function aiAnalyzeWorn(file) {
+  const run = ++aiState.runId;
+  try {
+    const apiKey = await loadGeminiApiKey();
+    if (!apiKey) { aiStatus('AI auto-fill is off: no Gemini key in js/local-config.js. Fill the fields by hand.', 'error'); return; }
+    aiStatus('AI is reading the garment (a few seconds)...');
+    const a = await analyzeGarmentPhoto({ apiKey, imageBase64: await aiFileToBase64(file), mimeType: 'image/jpeg', enums: aiEnums(), worn: true });
+    if (run !== aiState.runId) return; // a newer photo was chosen meanwhile
+    aiState.fields = a.fields;
+    aiApplyFields(a);
+    let chartInfo = '';
+    if (aiState.chart) {
+      chartInfo = await aiFillChartFromImage(apiKey);
+    } else {
+      handleFillDefaultChart();
+      chartInfo = 'Size chart: template estimate ("Estimated"). In Card 4 you can read a shop chart screenshot or type one real size to improve it.';
+    }
+    aiRenderResult(a, chartInfo);
+    const suitNow = state.detectedSuit || document.getElementById('cut-legs-select')?.value;
+    if (suitClashes(suitNow, a.fields.colorHex)) {
+      aiStatus(`⚠ The garment colour (${a.fields.colorHex}) is too close to the ${suitNow} mannequin suit: the cut will damage it. Make the Gemini photo again with the ${suitNow === 'green' ? 'MAGENTA' : 'GREEN'} mannequin (Step 1 A).`, 'error');
+      return;
+    }
+    aiStatus('AI filled the categories. Yellow-outlined fields were uncertain: please check them.', 'success');
+  } catch (err) {
+    console.error('AI analyze failed:', err);
+    aiStatus(`AI auto-fill failed: ${err.message}. Fill the fields by hand.`, 'error');
+  }
+}
+
+/** Mannequin picture + prompt for the Gemini app, from the gender / suit-colour selects (Step 1 A). */
+function refreshMannequinBox() {
+  const gender = document.getElementById('mannequin-gender')?.value || 'female';
+  const suit = document.getElementById('mannequin-suit')?.value || 'green';
+  const src = `assets/mannequins/${gender}-${suit}.jpg`;
+  const img = document.getElementById('ai-mannequin-img');
+  if (img) img.src = src;
+  const link = document.getElementById('ai-mannequin-link');
+  if (link) { link.href = src; link.download = `${gender}-${suit}.jpg`; }
+  const t = document.getElementById('ai-prompt-text');
+  if (t) t.value = buildDressingPrompt({ suit });
+}
+
+/** Counts strongly green / magenta pixels in the lower part of a worn photo (the leggings) to learn which suit it is. */
+function detectSuitFromImage(img) {
+  const W = 200, H = Math.round(200 * img.naturalHeight / img.naturalWidth);
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, W, H);
+  const y0 = Math.floor(H * 0.68);
+  const d = ctx.getImageData(0, y0, W, H - y0).data;
+  const counts = { green: 0, magenta: 0 };
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    if (!mx || (mx - mn) / mx < 0.25) continue;
+    if (g === mx && g - Math.max(r, b) > 15) counts.green++;
+    else if (g === mn && Math.min(r, b) - g > 15) counts.magenta++;
+  }
+  return detectSuitColor(counts);
+}
+
+async function aiPickMannequinFromProduct(file) {
+  const noteEl = document.getElementById('mannequin-pick-note');
+  try {
+    const apiKey = await loadGeminiApiKey();
+    if (!apiKey) throw new Error('No Gemini key in js/local-config.js');
+    if (noteEl) noteEl.textContent = 'AI is looking at the product photo...';
+    const a = await analyzeGarmentPhoto({ apiKey, imageBase64: await aiFileToBase64(file), mimeType: 'image/jpeg', enums: aiEnums(), worn: false });
+    const suit = chooseSuitColor(a.fields.colorHex);
+    const gender = a.fields.gender === 'male' ? 'male' : 'female';
+    document.getElementById('mannequin-gender').value = gender;
+    document.getElementById('mannequin-suit').value = suit;
+    refreshMannequinBox();
+    if (noteEl) noteEl.textContent = `Garment colour ${a.fields.colorHex || '?'} → ${suit} mannequin (${gender}). ${a.fields.gender === 'unisex' ? 'Unisex garment: check the gender.' : ''}`;
+  } catch (err) {
+    console.error('Mannequin pick failed:', err);
+    if (noteEl) noteEl.textContent = `AI could not choose (${err.message}). Set the colour by hand.`;
+  }
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------
+// Measure from a photo: garment flat on the floor next to an A4 sheet (js/core/photoMeasure.js does the maths)
+// ---------------------------------------------------------------------------------------------------------------
+const pm = { img: null, srcCanvas: null, corners: null, rect: null, rectCanvas: null, maskCanvas: null, gm: null, pts: null, mode: 'none', drag: null };
+const PM_LABELS = { top: 'Neck (length start)', shL: 'Shoulder L', shR: 'Shoulder R', axL: 'Armpit L', axR: 'Armpit R', hemL: 'Hem L', hemR: 'Hem R', cuffL: 'Cuff' };
+
+function pmStatus(msg, kind) {
+  const el = document.getElementById('pm-status');
+  if (!el) return;
+  el.textContent = msg;
+  el.style.color = kind === 'error' ? '#b00020' : kind === 'ok' ? '#1b6e3c' : '';
+}
+
+function pmMarkers() {
+  if (pm.mode === 'corners') return pm.corners.map((p, i) => ({ get: () => pm.corners[i], set: (q) => { pm.corners[i] = q; }, label: ['TL', 'TR', 'BR', 'BL'][i], color: '#ff3b30' }));
+  if (pm.mode === 'points') return Object.keys(pm.pts).map((k) => ({ get: () => pm.pts[k], set: (q) => { pm.pts[k] = q; }, label: PM_LABELS[k] || k, color: k === 'cuffL' ? '#ffcc00' : (k === 'axL' || k === 'axR') ? '#ff9f0a' : '#00e0ff', big: k === 'axL' || k === 'axR' }));
+  return [];
+}
+
+function pmDraw() {
+  const cv = document.getElementById('pm-canvas');
+  if (!cv || pm.mode === 'none') return;
+  const ctx = cv.getContext('2d');
+  const base = pm.mode === 'corners' ? pm.srcCanvas : pm.rectCanvas;
+  cv.width = base.width; cv.height = base.height;
+  cv.style.display = 'block';
+  ctx.drawImage(base, 0, 0);
+  const r = Math.max(7, cv.width / 110);
+  ctx.lineWidth = Math.max(2, cv.width / 500);
+  if (pm.mode === 'corners') {
+    ctx.strokeStyle = '#ff3b30'; ctx.beginPath();
+    pm.corners.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); ctx.stroke();
+  } else {
+    ctx.drawImage(pm.maskCanvas, 0, 0);
+    const pp = pm.rect.paper;
+    ctx.strokeStyle = '#4cd964'; ctx.strokeRect(pp.x0, pp.y0, pp.x1 - pp.x0, pp.y1 - pp.y0);
+    ctx.strokeStyle = '#ffffff'; ctx.setLineDash([r, r]);
+    const line = (a, b) => { if (a && b) { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); } };
+    const P = pm.pts;
+    line(P.shL, P.shR); line(P.axL, P.axR); line(P.hemL, P.hemR); line(P.shL, P.cuffL);
+    if (P.top && P.hemL && P.hemR) { // length: from the top straight down to the hem line
+      const dx = P.hemR.x - P.hemL.x, dy = P.hemR.y - P.hemL.y, t = ((P.top.x - P.hemL.x) * dx + (P.top.y - P.hemL.y) * dy) / (dx * dx + dy * dy);
+      line(P.top, { x: P.hemL.x + t * dx, y: P.hemL.y + t * dy });
+    }
+    ctx.setLineDash([]);
+    // the length of every measuring line in cm, written on the line (flat measures; chest and hem are doubled in the table)
+    const cm = (a, b) => Math.round(Math.hypot(a.x - b.x, a.y - b.y) / pm.rect.pxPerMm / 10 * 10) / 10;
+    const tag = (a, b, text) => {
+      if (!a || !b) return;
+      ctx.font = `bold ${Math.round(r * 1.4)}px sans-serif`; ctx.lineWidth = 4; ctx.strokeStyle = '#000'; ctx.fillStyle = '#ffe600';
+      const x = (a.x + b.x) / 2 - r * 2, y = (a.y + b.y) / 2 - r * 0.8;
+      ctx.strokeText(text, x, y); ctx.fillText(text, x, y);
+    };
+    tag(P.axL, P.axR, `chest ${cm(P.axL, P.axR)} cm (x2)`); tag(P.shL, P.shR, `shoulder ${cm(P.shL, P.shR)} cm`);
+    tag(P.hemL, P.hemR, `hem ${cm(P.hemL, P.hemR)} cm (x2)`); tag(P.shL, P.cuffL, `sleeve ${cm(P.shL, P.cuffL)} cm`);
+  }
+  ctx.font = `bold ${Math.round(r * 1.5)}px sans-serif`;
+  for (const m of pmMarkers()) {
+    const p = m.get();
+    ctx.fillStyle = m.color; ctx.strokeStyle = '#000'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(p.x, p.y, m.big ? r * 1.3 : r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.strokeStyle = '#000'; ctx.lineWidth = 3;
+    ctx.strokeText(m.label, p.x + r * 1.3, p.y - r * 0.6); ctx.fillText(m.label, p.x + r * 1.3, p.y - r * 0.6);
+  }
+}
+
+function pmMeasured() {
+  if (pm.mode !== 'points' || !pm.pts || !pm.rect) return {};
+  return measurementsFromPoints(pm.pts, pm.rect.pxPerMm);
+}
+
+function pmShowResults() {
+  const m = pmMeasured();
+  const tbl = document.getElementById('pm-result');
+  if (tbl) tbl.style.display = pm.mode === 'points' ? '' : 'none';
+  for (const f of ['chest', 'length', 'shoulder', 'sleeve', 'hem']) {
+    const v = document.getElementById(`pm-v-${f}`);
+    if (v) v.textContent = m[f] != null ? m[f] : '-';
+  }
+  const warn = document.getElementById('pm-warn');
+  if (warn) {
+    const msg = [chestHemWarning(m), shoulderWarning(m), sleeveWarning(m, document.getElementById('garment-sleeve-type')?.value || 'long')].filter(Boolean).join(' ');
+    warn.textContent = msg; warn.style.display = msg && pm.mode === 'points' ? '' : 'none';
+  }
+  const apply = document.getElementById('pm-apply-btn'), cbtn = document.getElementById('pm-corners-btn');
+  if (apply) apply.style.display = pm.mode === 'points' ? '' : 'none';
+  if (cbtn) cbtn.style.display = pm.mode === 'corners' ? '' : 'none';
+}
+
+/** Back to the "drag the 4 corners" step (the sheet or the garment could not be used). */
+function pmCornersMode(msg) {
+  if (pm.srcCanvas && pm.corners) pm.mode = 'corners';
+  pmStatus(msg, 'error');
+  pmDraw(); pmShowResults();
+}
+
+function pmRun() {
+  if (!pm.img || !pm.corners) return;
+  const rect = rectify(pm.img, pm.corners);
+  if (!rect) { pmCornersMode('The 4 corners do not form a sheet of paper: drag the red points onto the 4 corners of the paper, then press "Use these corners".'); return; }
+  const sens = parseFloat(document.getElementById('pm-sens')?.value) || 38;
+  const gm = garmentMask(rect, { sensitivity: sens });
+  if (!gm) { pmCornersMode('Could not find the garment on the floor. Check that the red points are on the paper corners; use a floor of a clearly different colour, or change the sensitivity.'); return; }
+  const sleeve = document.getElementById('garment-sleeve-type')?.value || 'long';
+  const hood = (document.getElementById('garment-type')?.value || '') === 'hoodie'; // the hood does not decide whether it fits: not measured
+  const pts = suggestPoints(gm, { sleeve, hood });
+  if (!pts) { pmCornersMode('The garment outline is too small or broken. Check the corners, change the sensitivity, or take the photo again.'); return; }
+  pm.rect = rect; pm.gm = gm; pm.pts = pts; pm.mode = 'points';
+  pm.autoPts = Object.fromEntries(Object.entries(pts).map(([k, p]) => [k, { x: p.x, y: p.y }])); // what the program suggested (kept for training data)
+  const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+  pm.rectCanvas = mk(rect.width, rect.height);
+  pm.rectCanvas.getContext('2d').putImageData(new ImageData(rect.data, rect.width, rect.height), 0, 0);
+  pm.maskCanvas = mk(rect.width, rect.height);
+  const mc = pm.maskCanvas.getContext('2d'), mi = mc.createImageData(rect.width, rect.height);
+  for (let i = 0; i < gm.mask.length; i++) if (gm.mask[i]) { mi.data[i * 4] = 0; mi.data[i * 4 + 1] = 200; mi.data[i * 4 + 2] = 255; mi.data[i * 4 + 3] = 55; }
+  mc.putImageData(mi, 0, 0);
+  pmStatus(`Straightened photo (the green rectangle is the A4 sheet, the blue tint is the garment). Check that every point sits exactly on its place; drag it if not. ${pm.sheetInfo || ''}`, 'ok');
+  pmDraw(); pmShowResults();
+}
+
+async function pmLoadFile(file) {
+  if (!file) return;
+  try {
+    pmStatus('Looking for the A4 sheet...');
+    const bmp = await createImageBitmap(file);
+    pmLoadSource(bmp, bmp.width, bmp.height);
+  } catch (err) {
+    console.error('Photo measure failed:', err);
+    pmStatus(`Could not read the photo: ${err.message}`, 'error');
+  }
+}
+
+/** Takes a picture source (ImageBitmap or <video>), shrinks it to at most 1600 px and runs the measuring. */
+function pmLoadSource(src, sw, sh) {
+  const k = Math.min(1, 1600 / Math.max(sw, sh));
+  const c = document.createElement('canvas'); c.width = Math.round(sw * k); c.height = Math.round(sh * k);
+  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+  pmLoadCanvas(c);
+}
+
+/** Runs the sheet search and the measuring on a ready canvas. */
+function pmLoadCanvas(c) {
+  pm.srcCanvas = c; pm.sampleId = null;
+  pm.img = c.getContext('2d').getImageData(0, 0, c.width, c.height);
+  const det = findA4Corners(pm.img);
+  const info = analyzeSheet(det && det.corners, c.width, c.height);
+  pm.sheetInfo = info.size != null ? `Sheet: ${Math.round(info.size * 100)}% of the picture, tilt ${(info.keystone * 100).toFixed(1)}%.` : '';
+  if (det) { pm.corners = det.corners.map((p) => ({ x: p.x, y: p.y })); pmRun(); return; }
+  const w = c.width, h = c.height;
+  pm.corners = [{ x: w * 0.6, y: h * 0.2 }, { x: w * 0.85, y: h * 0.2 }, { x: w * 0.85, y: h * 0.7 }, { x: w * 0.6, y: h * 0.7 }];
+  pm.mode = 'corners';
+  pmStatus('The A4 sheet was not found automatically (white garment or white floor? sheet cut off?). Drag the 4 red points onto the 4 corners of the paper, then press "Use these corners".', 'error');
+  pmDraw(); pmShowResults();
+}
+
+/** Turns the photo 90 degrees clockwise (a garment lying sideways: the neckline must be at the top) and measures again. */
+function pmRotate() {
+  const src = pm.srcCanvas;
+  if (!src) { pmStatus('Choose a photo first.', 'error'); return; }
+  const c = document.createElement('canvas'); c.width = src.height; c.height = src.width;
+  const ctx = c.getContext('2d');
+  ctx.translate(c.width, 0); ctx.rotate(Math.PI / 2); ctx.drawImage(src, 0, 0);
+  pmStatus('Looking for the A4 sheet...');
+  pmLoadCanvas(c);
+}
+
+// ---- live camera: finds the A4 sheet in every frame and tells the person what to change ----
+const pmCam = { stream: null, timer: null, busy: false, steady: makeSteadyCounter(5), small: null };
+
+function pmCamClose() {
+  clearInterval(pmCam.timer); pmCam.timer = null;
+  pmCam.stream?.getTracks().forEach((t) => t.stop()); pmCam.stream = null;
+  const box = document.getElementById('pm-cam'); if (box) box.style.display = 'none';
+}
+
+async function pmCamOpen() {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    pmStatus('The camera only works on a secure page (https:// or localhost) and in a browser that allows it. Open the site over https, or choose a photo instead.', 'error');
+    return;
+  }
+  try {
+    pmCamClose();
+    pmCam.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 } }, audio: false });
+  } catch (err) {
+    pmStatus(`Could not open the camera: ${err.message}`, 'error');
+    return;
+  }
+  const v = document.getElementById('pm-cam-video');
+  v.srcObject = pmCam.stream;
+  try { await v.play(); } catch (_) { /* autoplay is set; ignore */ }
+  document.getElementById('pm-cam').style.display = '';
+  pmCam.steady.reset();
+  pmStatus('Garment and sheet flat on the floor, phone straight above. The picture is taken by itself when everything is right.');
+  pmCam.timer = setInterval(pmCamTick, 300);
+}
+
+function pmCamTick() {
+  const v = document.getElementById('pm-cam-video'), ov = document.getElementById('pm-cam-overlay'), msg = document.getElementById('pm-cam-msg');
+  if (pmCam.busy || !v || v.readyState < 2 || !v.videoWidth) return;
+  pmCam.busy = true;
+  try {
+    const k = Math.min(1, 480 / Math.max(v.videoWidth, v.videoHeight));
+    const w = Math.round(v.videoWidth * k), h = Math.round(v.videoHeight * k);
+    if (!pmCam.small) pmCam.small = document.createElement('canvas');
+    const c = pmCam.small; if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    const cx = c.getContext('2d', { willReadFrequently: true });
+    cx.drawImage(v, 0, 0, w, h);
+    const det = findA4Corners(cx.getImageData(0, 0, w, h));
+    const res = analyzeSheet(det && det.corners, w, h);
+    ov.width = w; ov.height = h;
+    const o = ov.getContext('2d');
+    o.clearRect(0, 0, w, h);
+    if (det) {
+      o.lineWidth = 4; o.strokeStyle = res.ok ? '#2ecc71' : '#ff3b30';
+      o.beginPath(); det.corners.forEach((p, i) => (i ? o.lineTo(p.x, p.y) : o.moveTo(p.x, p.y))); o.closePath(); o.stroke();
+    }
+    msg.textContent = res.message + (res.size != null ? `  [sheet ${Math.round(res.size * 100)}%, tilt ${(res.keystone * 100).toFixed(1)}%]` : '');
+    msg.style.background = res.ok ? 'rgba(27,110,60,0.9)' : 'rgba(176,0,32,0.85)';
+    if (pmCam.steady.push(res.ok)) pmCamShot();
+  } catch (err) {
+    console.error('Camera frame failed:', err);
+  } finally { pmCam.busy = false; }
+}
+
+function pmCamShot() {
+  const v = document.getElementById('pm-cam-video');
+  if (!v || !v.videoWidth) return;
+  pmStatus('Looking for the A4 sheet...');
+  // the frame is copied first, then the camera is switched off (a stopped stream can give a black frame)
+  try { pmLoadSource(v, v.videoWidth, v.videoHeight); } catch (err) { console.error(err); pmStatus(`Could not use the picture: ${err.message}`, 'error'); }
+  pmCamClose();
+}
+
+function pmApplyToChart() {
+  const m = pmMeasured();
+  if (!(m.chest > 0 && m.length > 0)) { pmStatus('Chest and length are needed.', 'error'); return; }
+  const tpl = aiTemplateSizes();
+  const labels = chartLabels();
+  const label = document.getElementById('pm-size')?.value;
+  if (!tpl || !labels.includes(label)) { pmStatus('Choose the garment type and the size first.', 'error'); return; }
+  const step = parseFloat(document.getElementById('pm-step')?.value) || 4;
+  const r = chartFromKnownSize({ label, ...m }, tpl, labels, { chestStep: step });
+  const warns = chartPlausibility(r.sizes, null, labels);
+  aiSetChart(r.sizes, labels, 'estimated', `Size ${label} MEASURED from the photo (${Object.entries(m).map(([k, v]) => `${k} ${v}`).join(', ')}); waist/other columns and the other sizes (+${step} cm per size) are estimated. Expected error about 1-2 cm for the measured size.`);
+  pmStatus(`Size ${label} written to the chart; the other sizes follow with +${step} cm.${warns.length ? ' Check: ' + warns.join(' ') : ''}`, warns.length ? '' : 'ok');
+  pmCollectSample(m);
+}
+
+/** Keeps the straightened photo + suggested and corrected points as training data (local IndexedDB, one record per photo). */
+async function pmCollectSample(m) {
+  if (!document.getElementById('pm-collect')?.checked || pm.mode !== 'points' || !pm.rectCanvas || !pm.autoPts) return;
+  try {
+    if (!pm.sampleId) pm.sampleId = `pm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    await saveSample(buildSample({
+      id: pm.sampleId, imageDataUrl: pm.rectCanvas.toDataURL('image/jpeg', 0.85), width: pm.rectCanvas.width, height: pm.rectCanvas.height,
+      pxPerMm: pm.rect.pxPerMm, autoPts: pm.autoPts, finalPts: pm.pts, measurements: m,
+      garmentType: document.getElementById('garment-type')?.value, sleeveType: document.getElementById('garment-sleeve-type')?.value,
+      hood: (document.getElementById('garment-type')?.value || '') === 'hoodie',
+    }));
+    pmUpdateCollectCount();
+  } catch (err) { console.warn('Training data not saved:', err); }
+}
+
+async function pmUpdateCollectCount() {
+  const el = document.getElementById('pm-collect-count');
+  if (el) { try { el.textContent = await countSamples(); } catch { el.textContent = '0'; } }
+}
+
+async function pmExportSamples() {
+  try {
+    const json = await exportSamples();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    a.download = `fitcheck-training-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch (err) { pmStatus(`Export failed: ${err.message}`, 'error'); }
+}
+
+function initPhotoMeasure() {
+  const input = document.getElementById('pm-input'), drop = document.getElementById('pm-drop'), cv = document.getElementById('pm-canvas');
+  if (!input || !drop || !cv) return;
+  drop.addEventListener('click', () => input.click());
+  drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
+  input.addEventListener('change', () => { pmLoadFile(input.files?.[0]); input.value = ''; });
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.style.borderColor = '#4a7'; });
+  drop.addEventListener('dragleave', () => { drop.style.borderColor = ''; });
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.style.borderColor = ''; const f = [...(e.dataTransfer?.files || [])].find((x) => x.type.startsWith('image/')); if (f) pmLoadFile(f); });
+  document.getElementById('pm-cam-open')?.addEventListener('click', pmCamOpen);
+  document.getElementById('pm-rotate')?.addEventListener('click', pmRotate);
+  document.getElementById('pm-cam-shot')?.addEventListener('click', pmCamShot);
+  document.getElementById('pm-cam-close')?.addEventListener('click', pmCamClose);
+  document.getElementById('pm-corners-btn')?.addEventListener('click', pmRun);
+  document.getElementById('pm-apply-btn')?.addEventListener('click', pmApplyToChart);
+  document.getElementById('pm-export-btn')?.addEventListener('click', pmExportSamples);
+  pmUpdateCollectCount();
+  let sensTimer = null;
+  document.getElementById('pm-sens')?.addEventListener('input', () => { clearTimeout(sensTimer); sensTimer = setTimeout(() => { if (pm.corners && pm.mode === 'points') pmRun(); }, 250); });
+
+  const at = (e) => { const b = cv.getBoundingClientRect(); return { x: (e.clientX - b.left) * cv.width / b.width, y: (e.clientY - b.top) * cv.height / b.height }; };
+  cv.addEventListener('pointerdown', (e) => {
+    const p = at(e), reach = Math.max(7, cv.width / 110) * 2.5;
+    let best = null, bd = reach;
+    for (const m of pmMarkers()) { const q = m.get(), d = Math.hypot(q.x - p.x, q.y - p.y); if (d < bd) { bd = d; best = m; } }
+    if (best) { pm.drag = best; cv.setPointerCapture(e.pointerId); e.preventDefault(); }
+  });
+  cv.addEventListener('pointermove', (e) => {
+    if (!pm.drag) return;
+    const p = at(e);
+    pm.drag.set({ x: Math.min(cv.width, Math.max(0, p.x)), y: Math.min(cv.height, Math.max(0, p.y)) });
+    pmDraw(); pmShowResults();
+  });
+  const end = () => { pm.drag = null; };
+  cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+}
+
+function initAiAutofill() {
+  setGeminiProgressHandler((msg) => aiStatus(msg, 'notice'));
+  refreshMannequinBox();
+  document.getElementById('mannequin-gender')?.addEventListener('change', refreshMannequinBox);
+  document.getElementById('mannequin-suit')?.addEventListener('change', refreshMannequinBox);
+  const pInput = document.getElementById('product-photo-input');
+  document.getElementById('product-photo-btn')?.addEventListener('click', () => pInput.click());
+  pInput?.addEventListener('change', () => { if (pInput.files?.[0]) aiPickMannequinFromProduct(pInput.files[0]); });
+  document.getElementById('garment-gender')?.addEventListener('change', () => { if (!state.isEditingExisting) { syncMannequinTorso(); checkTorsoValue(); } });
+  document.getElementById('garment-mannequin-torso')?.addEventListener('input', checkTorsoValue);
+  const input = document.getElementById('ai-chart-input');
+  const drop = document.getElementById('ai-chart-drop');
+  const readChartFile = async (file) => {
+    aiState.chart = file || null;
+    document.getElementById('ai-chart-name').textContent = aiState.chart ? (aiState.chart.name || 'pasted image') : '';
+    if (!aiState.chart) return;
+    try {
+      const apiKey = await loadGeminiApiKey();
+      if (!apiKey) throw new Error('No Gemini key in js/local-config.js');
+      aiStatus('Reading the size chart screenshot...', 'notice', 'ai-chart-status');
+      const info = await aiFillChartFromImage(apiKey);
+      aiStatus(info, 'success', 'ai-chart-status');
+    } catch (err) {
+      console.error('Chart read failed:', err);
+      aiStatus(`Could not read the chart: ${err.message}`, 'error', 'ai-chart-status');
+    }
+  };
+  input?.addEventListener('change', () => readChartFile(input.files?.[0]));
+  drop?.addEventListener('click', () => input.click());
+  drop?.addEventListener('dragover', (e) => { e.preventDefault(); drop.style.borderColor = 'var(--accent)'; });
+  drop?.addEventListener('dragleave', () => { drop.style.borderColor = ''; });
+  drop?.addEventListener('drop', (e) => { e.preventDefault(); drop.style.borderColor = ''; const f = [...(e.dataTransfer?.files || [])].find((x) => x.type.startsWith('image/')); if (f) readChartFile(f); });
+  // Ctrl+V anywhere inside the size-chart card (but not while typing in the text boxes) pastes the screenshot.
+  document.addEventListener('paste', (e) => {
+    const card = document.getElementById('card-chart');
+    if (!card || !card.contains(document.activeElement) && document.activeElement !== document.body) return;
+    if (document.activeElement?.tagName === 'TEXTAREA') return;
+    const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith('image/'));
+    if (!item) return;
+    e.preventDefault();
+    readChartFile(item.getAsFile());
+  });
+  document.getElementById('ai-prompt-copy')?.addEventListener('click', async () => {
+    const t = document.getElementById('ai-prompt-text');
+    try { await navigator.clipboard.writeText(t.value); aiStatus('Prompt copied.', 'success'); } catch { t.select(); aiStatus('Select + copy the text manually.'); }
+  });
+}
+
 // --- Card 4: Size Chart Table & Default Fill ---
 function resolveDefaultTemplate(gender, type, category) {
   if (!state.defaultCharts) return { template: null, usedFallback: false, fallbackName: '' };
+  if (gender === 'unisex') gender = 'male'; // no unisex templates: unisex garments are cut like men's
 
   const targetKey = `${gender}_${type}`;
   let template = state.defaultCharts[targetKey];
@@ -2561,17 +3316,139 @@ function resolveDefaultTemplate(gender, type, category) {
   return { template, usedFallback, fallbackName };
 }
 
-function populateSizeChartTable(sizes) {
-  for (const [sizeName, dims] of Object.entries(sizes)) {
-    const row = document.querySelector(`#size-chart-table tr[data-size="${sizeName}"]`);
-    if (!row) continue;
-    for (const [field, val] of Object.entries(dims)) {
-      const inp = row.querySelector(`input[data-field="${field}"]`);
-      if (inp && val !== undefined && val !== null) {
-        inp.value = val;
-      }
+const CHART_FIELDS_UI = ['chest', 'waist', 'shoulder', 'sleeve', 'length', 'hem'];
+const DEFAULT_LABELS = ['S', 'M', 'L', 'XL'];
+
+/** Current size labels of the chart, in table order (what the shop prints). */
+function chartLabels() {
+  return [...document.querySelectorAll('#size-chart-body tr')].map((tr) => normalizeLabel(tr.querySelector('.size-label-input')?.value)).filter(Boolean);
+}
+
+function makeChartRow(label, values = {}) {
+  const tr = document.createElement('tr');
+  tr.setAttribute('data-size', label);
+  const nameTd = document.createElement('td');
+  nameTd.className = 'size-name-cell';
+  nameTd.innerHTML = '<div style="display:flex;gap:4px;align-items:center;"><input type="text" class="size-label-input form-input" maxlength="8" style="width:64px;padding:3px 6px;font-weight:600;text-transform:uppercase;" title="Size as printed by the shop: XS, S-M, M-L, 3XL, 44 ..."><button type="button" class="chart-row-remove" title="Remove this size" style="border:0;background:none;cursor:pointer;color:#b00020;font-size:1rem;line-height:1;">✕</button></div>';
+  nameTd.querySelector('input').value = label;
+  tr.appendChild(nameTd);
+  for (const f of CHART_FIELDS_UI) {
+    const td = document.createElement('td');
+    const inp = document.createElement('input');
+    inp.type = 'number'; inp.step = '0.5'; inp.setAttribute('data-field', f);
+    if (values[f] !== undefined && values[f] !== null) inp.value = values[f];
+    td.appendChild(inp);
+    tr.appendChild(td);
+  }
+  return tr;
+}
+
+/** Rebuild the rows from labels; numbers of labels that stay are kept unless `values` gives new ones. */
+function renderChartRows(labels, values = null) {
+  const body = document.getElementById('size-chart-body');
+  if (!body) return;
+  const old = readSizeChartFromTable();
+  body.innerHTML = '';
+  for (const label of labels) body.appendChild(makeChartRow(label, values?.[label] || old[label] || {}));
+  syncSizeSelects();
+}
+
+/** The "looks like size" and "quick fill" dropdowns list exactly the chart rows. */
+function syncSizeSelects() {
+  const labels = chartLabels();
+  const fill = (id, preferred) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const keep = el.value;
+    el.innerHTML = '';
+    for (const l of labels) el.appendChild(new Option(l, l));
+    const mid = labels.includes('M') ? 'M' : labels[Math.floor((labels.length - 1) / 2)];
+    el.value = labels.includes(preferred || keep) ? (preferred || keep) : (labels.includes(keep) ? keep : mid);
+  };
+  fill('garment-ref-size');
+  fill('pm-size');
+}
+
+/** Show a whole chart: rows = labels of `sizes` in `order` (smallest first). */
+function populateSizeChartTable(sizes, order) {
+  const labels = (order && order.length ? order : sortLabels(Object.keys(sizes))).filter((l) => sizes[l]);
+  renderChartRows(labels, sizes);
+}
+
+function addChartRow(label = '') {
+  const labels = chartLabels();
+  const want = normalizeLabel(label) || '';
+  const body = document.getElementById('size-chart-body');
+  const row = makeChartRow(want);
+  body.appendChild(row);
+  // Prefill: the previous row + the template step, so the new size is not empty.
+  const tpl = aiTemplateSizes();
+  if (tpl && want && labels.length) {
+    const prevLabel = labels[labels.length - 1];
+    const prev = readSizeChartFromTable()[prevLabel] || {};
+    const all = [...labels, want];
+    const a = templateRowFor(tpl, prevLabel, labels.length - 1, all.length);
+    const b = templateRowFor(tpl, want, all.length - 1, all.length);
+    for (const f of CHART_FIELDS_UI) {
+      if (prev[f] > 0 && Number.isFinite(a[f]) && Number.isFinite(b[f])) row.querySelector(`[data-field="${f}"]`).value = Math.round((prev[f] + (b[f] - a[f])) * 2) / 2;
     }
   }
+  syncSizeSelects();
+  if (!want) row.querySelector('.size-label-input').focus();
+  state.chartDirty = true;
+  validateSizeChart();
+}
+
+/** Switch the chart to another set of labels (quick sets): kept labels keep their numbers, new ones are template-filled. */
+function applyLabelPreset(labels) {
+  renderChartRows(labels);
+  if (!state.chartDirty) handleFillDefaultChart();
+  else fillEmptyRowsFromTemplate();
+  validateSizeChart();
+}
+
+function fillEmptyRowsFromTemplate() {
+  const tpl = aiTemplateSizes();
+  if (!tpl) return;
+  const labels = chartLabels();
+  const cur = readSizeChartFromTable();
+  labels.forEach((label, i) => {
+    const t = templateRowFor(tpl, label, i, labels.length);
+    const tr = [...document.querySelectorAll('#size-chart-body tr')][i];
+    for (const f of CHART_FIELDS_UI) {
+      const inp = tr.querySelector(`[data-field="${f}"]`);
+      if (!(cur[label]?.[f] > 0) && Number.isFinite(t[f])) inp.value = t[f];
+    }
+  });
+}
+
+function initChartTable() {
+  renderChartRows(DEFAULT_LABELS);
+  const table = document.getElementById('size-chart-table');
+  table?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.chart-row-remove');
+    if (!btn) return;
+    if (document.querySelectorAll('#size-chart-body tr').length <= 1) return;
+    btn.closest('tr').remove();
+    syncSizeSelects();
+    state.chartDirty = true;
+    validateSizeChart();
+  });
+  table?.addEventListener('input', (e) => {
+    if (e.target.classList?.contains('size-label-input')) {
+      e.target.closest('tr').setAttribute('data-size', normalizeLabel(e.target.value));
+    }
+  });
+  table?.addEventListener('change', (e) => {
+    if (e.target.classList?.contains('size-label-input')) { e.target.value = normalizeLabel(e.target.value); syncSizeSelects(); validateSizeChart(); }
+  });
+  document.getElementById('chart-add-row-btn')?.addEventListener('click', () => {
+    // Suggest the next size above the largest one in the table (XL -> XXL -> 3XL ...); empty when unknown.
+    const ladder = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL', '4XL', '5XL'];
+    const top = Math.max(-1, ...chartLabels().map((l) => ladder.indexOf(l)));
+    addChartRow(top >= 0 ? (ladder[top + 1] || '') : 'S');
+  });
+  document.querySelectorAll('.chart-preset-btn').forEach((b) => b.addEventListener('click', () => applyLabelPreset(b.dataset.sizes.split(','))));
 }
 
 function handleFillDefaultChart() {
@@ -2605,7 +3482,10 @@ function handleFillDefaultChart() {
       type,
       gatheredHem
     });
-    populateSizeChartTable(builtSizes);
+    const labels = chartLabels().length ? chartLabels() : DEFAULT_LABELS;
+    const forLabels = {};
+    labels.forEach((l, i) => { forLabels[l] = templateRowFor(builtSizes, l, i, labels.length); });
+    populateSizeChartTable(forLabels, labels);
 
     state.chartDirty = false;
     const chartTypeEl = document.getElementById('garment-chart-type');
@@ -2632,8 +3512,8 @@ function handleApplyPastedChart() {
   const { template } = resolveDefaultTemplate(gender, type, category);
 
   try {
-    const { sizes, parsedCount, derived } = parseSizeChartText(inputEl.value, template?.sizes || null);
-    populateSizeChartTable(sizes);
+    const { sizes, parsedCount, derived, order } = parseSizeChartText(inputEl.value, template?.sizes || null);
+    populateSizeChartTable(sizes, order);
     state.chartDirty = true;
 
     const chartTypeEl = document.getElementById('garment-chart-type');
@@ -2662,13 +3542,12 @@ function handleApplyPastedChart() {
  */
 function readSizeChartFromTable() {
   const sizes = {};
-  const rows = document.querySelectorAll('#size-chart-table tbody tr');
-  rows.forEach((row) => {
-    const sizeName = row.getAttribute('data-size');
+  document.querySelectorAll('#size-chart-body tr').forEach((row) => {
+    const sizeName = normalizeLabel(row.querySelector('.size-label-input')?.value);
+    if (!sizeName) return;
     sizes[sizeName] = {};
-    row.querySelectorAll('input').forEach((inp) => {
-      const field = inp.getAttribute('data-field');
-      sizes[sizeName][field] = parseFloat(inp.value) || 0;
+    row.querySelectorAll('input[data-field]').forEach((inp) => {
+      sizes[sizeName][inp.getAttribute('data-field')] = parseFloat(inp.value) || 0;
     });
   });
   return sizes;
@@ -2680,8 +3559,14 @@ function readSizeChartFromTable() {
 function validateSizeChart() {
   const sizes = readSizeChartFromTable();
   const sleeveType = document.getElementById('garment-sleeve-type')?.value || 'long';
-  const sizeKeys = ['S', 'M', 'L', 'XL'];
+  const sizeKeys = chartLabels();
   const msgEl = document.getElementById('chart-validation-msg');
+  const rawCount = document.querySelectorAll('#size-chart-body tr').length;
+  if (!sizeKeys.length || sizeKeys.length < rawCount || new Set(sizeKeys).size < sizeKeys.length) {
+    msgEl.textContent = !sizeKeys.length ? 'Add at least one size.' : sizeKeys.length < rawCount ? 'Every row needs a size name (S, M-L, 3XL ...).' : 'Two rows have the same size name.';
+    msgEl.style.display = 'flex';
+    return { valid: false };
+  }
 
   // Check required numeric values
   for (const s of sizeKeys) {
@@ -2729,7 +3614,7 @@ function validateSizeChart() {
     }
   }
 
-  // Progression checks: S < M < L < XL for chest, waist, hem, length
+  // Progression checks, rows from smallest to largest: chest must grow; waist/length/hem must not shrink
   for (let i = 0; i < sizeKeys.length - 1; i++) {
     const curr = sizes[sizeKeys[i]];
     const next = sizes[sizeKeys[i + 1]];
@@ -2741,18 +3626,18 @@ function validateSizeChart() {
       msgEl.style.display = 'flex';
       return { valid: false };
     }
-    if (curr.waist >= next.waist) {
-      msgEl.textContent = `Waist progression error: Size ${sCurr} (${curr.waist}) must be smaller than Size ${sNext} (${next.waist}).`;
+    if (curr.waist > next.waist) {
+      msgEl.textContent = `Waist progression error: Size ${sCurr} (${curr.waist}) must not be larger than Size ${sNext} (${next.waist}).`;
       msgEl.style.display = 'flex';
       return { valid: false };
     }
-    if (curr.length >= next.length) {
-      msgEl.textContent = `Length progression error: Size ${sCurr} (${curr.length}) must be smaller than Size ${sNext} (${next.length}).`;
+    if (curr.length > next.length) {
+      msgEl.textContent = `Length progression error: Size ${sCurr} (${curr.length}) must not be longer than Size ${sNext} (${next.length}).`;
       msgEl.style.display = 'flex';
       return { valid: false };
     }
-    if (curr.hem >= next.hem) {
-      msgEl.textContent = `Hem progression error: Size ${sCurr} (${curr.hem}) must be smaller than Size ${sNext} (${next.hem}).`;
+    if (curr.hem > next.hem) {
+      msgEl.textContent = `Hem progression error: Size ${sCurr} (${curr.hem}) must not be larger than Size ${sNext} (${next.hem}).`;
       msgEl.style.display = 'flex';
       return { valid: false };
     }
@@ -2942,7 +3827,8 @@ async function handleSaveGarment() {
     garmentIsWhite: Boolean(document.getElementById('cut-garment-white')?.checked),
     neckline: document.getElementById('cut-neckline-select')?.value || state.neckline || 'closed',
     anchors: { ...state.anchors },
-    sizes: chartValidation.sizes
+    sizes: chartValidation.sizes,
+    sizeOrder: chartLabels()
   };
 
   try {
@@ -2969,12 +3855,10 @@ async function handleSaveGarment() {
     statusEl.textContent = `✓ "${name}" successfully saved to your wardrobe!`;
     statusEl.style.display = 'flex';
 
-    // Show Try On Link & Download Files Button
+    // Show Try On link
     const tryOnLink = document.getElementById('try-on-link');
     tryOnLink.href = `dressing.html?garment=${encodeURIComponent(id)}`;
     tryOnLink.style.display = 'inline-flex';
-
-    document.getElementById('download-files-btn').style.display = 'inline-flex';
 
     state.lastSavedGarment = garmentData;
     await refreshSavedList();
@@ -2985,41 +3869,6 @@ async function handleSaveGarment() {
   }
 }
 
-/**
- * Download <id>.png and <id>.json files
- */
-function handleDownloadFiles() {
-  if (!state.lastSavedGarment || !state.activeBlob) {
-    alert('Please save the garment first before downloading files.');
-    return;
-  }
-
-  const id = state.lastSavedGarment.id;
-
-  // 1. Download image <id>.png
-  const imgUrl = URL.createObjectURL(state.activeBlob);
-  const imgA = document.createElement('a');
-  imgA.href = imgUrl;
-  imgA.download = `${id}.png`;
-  document.body.appendChild(imgA);
-  imgA.click();
-  document.body.removeChild(imgA);
-
-  // 2. Download metadata <id>.json
-  const exportData = {
-    ...state.lastSavedGarment,
-    image: `assets/garments/${id}.png`
-  };
-  const jsonStr = JSON.stringify(exportData, null, 2);
-  const jsonBlob = new Blob([jsonStr], { type: 'application/json' });
-  const jsonUrl = URL.createObjectURL(jsonBlob);
-  const jsonA = document.createElement('a');
-  jsonA.href = jsonUrl;
-  jsonA.download = `${id}.json`;
-  document.body.appendChild(jsonA);
-  jsonA.click();
-  document.body.removeChild(jsonA);
-}
 
 /**
  * Load an existing custom garment into the editor forms for editing
@@ -3056,9 +3905,10 @@ async function loadGarmentIntoForm(item) {
   const beltedEl = document.getElementById('garment-belted');
   if (beltedEl) beltedEl.checked = Boolean(item.belted);
   const refSizeEl = document.getElementById('garment-ref-size');
-  if (refSizeEl) refSizeEl.value = item.refSize || 'M';
+  if (refSizeEl) { syncSizeSelects(); refSizeEl.value = chartLabels().includes(item.refSize) ? item.refSize : (chartLabels().includes('M') ? 'M' : chartLabels()[0]); }
   const torsoCmEl = document.getElementById('garment-mannequin-torso');
   if (torsoCmEl) torsoCmEl.value = item.mannequinTorsoCm ?? 46;
+  checkTorsoValue();
 
   // Phase 4C: Load ghostToRef and refPoseGhost if available
   if (item.ghostToRef) {
@@ -3111,17 +3961,8 @@ async function loadGarmentIntoForm(item) {
   // Load anchors
   state.anchors = item.anchors ? { ...item.anchors } : {};
 
-  // Load size chart into table
-  if (item.sizes) {
-    for (const [sizeName, dims] of Object.entries(item.sizes)) {
-      const row = document.querySelector(`#size-chart-table tr[data-size="${sizeName}"]`);
-      if (!row) continue;
-      for (const [field, val] of Object.entries(dims)) {
-        const inp = row.querySelector(`input[data-field="${field}"]`);
-        if (inp) inp.value = val;
-      }
-    }
-  }
+  // Load size chart into table (rows = the sizes as the shop printed them)
+  if (item.sizes) populateSizeChartTable(item.sizes, orderedSizeNames(item.sizes, item.sizeOrder));
 
   // Load image
   if (item.image) {

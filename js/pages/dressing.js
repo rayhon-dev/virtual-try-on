@@ -3,6 +3,10 @@ import { checkPhoto } from '../core/photoCheck.js';
 import { validateGeminiOutput } from '../core/geminiValidate.js';
 import { loadBody as loadStoredBody, saveBody, MEASUREMENT_FIELDS, getFieldLabel, validateMeasurements, DEFAULT_MEASUREMENTS, GENDERS } from '../core/storage.js';
 import { recommendSize, evaluateSize, getSizeNames, violationOf } from '../core/fitEngine.js';
+import { defaultSizeKey } from '../core/sizeLabels.js';
+
+/** Size a garment is drawn at when none is chosen: its refSize, else M, else the middle row (sizes are the shop's own labels). */
+const refSizeOf = (g) => defaultSizeKey(g?.sizes, g?.sizeOrder, g?.refSize);
 import { loadFitRules } from '../core/data.js';
 import { isEstimated } from '../ui/catalogPanel.js';
 import { cleanGarmentImage } from '../core/garmentImage.js';
@@ -243,7 +247,7 @@ function getFitVerdictAndRecommendation(size, garment, evalRes, rec, pref) {
     return rounded > 0 ? `+${rounded} cm` : `${rounded} cm`;
   };
 
-  const bestSize = rec?.bestSize || 'M';
+  const bestSize = rec?.bestSize || refSizeOf(garment);
   const isBest = (size === bestSize);
   const recFits = Boolean(rec?.fits);
 
@@ -384,7 +388,7 @@ async function runGridMode() {
         score = evalRes.score;
         const vInfo = getFitVerdictAndRecommendation(size, g, evalRes, rec, pref);
         verdict = vInfo.verdictLabel;
-      } catch (_) { if (size === 'best') size = 'M'; }
+      } catch (_) { if (size === 'best') size = refSizeOf(g); }
       state.wornItems = [{ garment: g, size, preference: q.get('pref') || g.designFit || 'regular' }];
       state.activeWarpData = null;
       await renderStage();
@@ -2080,7 +2084,7 @@ function toggleGarment(item) {
     // Determine default size from recommendSize if rules and body available
     const body = loadBody();
     const pref = item.designFit || state.fitPreference || 'regular';
-    let chosenSize = 'M';
+    let chosenSize = refSizeOf(item);
 
     if (body && body.measurements && state.fitRules) {
       try {
@@ -2417,14 +2421,17 @@ function drawTexturedTriangle(ctx, img, s0, s1, s2, d0, d1, d2) {
 
   ctx.save();
   ctx.beginPath();
-  // Slight 0.5px expansion from centroid prevents sub-pixel antialiasing gaps between tiles
+  // Expand the clip triangle outward from its centroid so neighbouring tiles overlap by ~1 px. With only 0.5 px the
+  // antialiased edge pixels of two tiles each cover part of a pixel and the result stays slightly transparent: on dark
+  // garments (black puffer) the shared diagonals showed as light seam lines.
   const cx = (d0.x + d1.x + d2.x) / 3;
   const cy = (d0.y + d1.y + d2.y) / 3;
+  const EXPAND_PX = 1.5;
   const expand = (p) => {
     const dx = p.x - cx;
     const dy = p.y - cy;
     const dist = Math.hypot(dx, dy) || 1;
-    return { x: p.x + (dx / dist) * 0.5, y: p.y + (dy / dist) * 0.5 };
+    return { x: p.x + (dx / dist) * EXPAND_PX, y: p.y + (dy / dist) * EXPAND_PX };
   };
   const cd0 = expand(d0);
   const cd1 = expand(d1);
@@ -2482,7 +2489,7 @@ function getUserNeckWidthPx(avatar, canvasPxPerCm, ratio, centerShiftX, centerSh
 function computeExpectedTargets(garment, size, avatar, canvasPxPerCm, u11, u12, u13, u14, u15, u16, Muser) {
   const body = loadBody();
   const measurements = body?.measurements || {};
-  const chartSize = garment.sizes?.[size] || garment.sizes?.[garment.refSize || 'M'] || {};
+  const chartSize = garment.sizes?.[size] || garment.sizes?.[refSizeOf(garment)] || {};
 
   const userShoulderCm = measurements.shoulder || avatar?.shoulderCm || 40;
   const garmentShoulderCm = chartSize.shoulder || userShoulderCm;
@@ -2868,8 +2875,8 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
   // 4. Size Switching Factors (relative to size M)
   // The AI image shows one specific size (admin "AI image looks like size", default M);
   // every other size is scaled relative to that one.
-  const refSizeKey = garment.refSize || 'M';
-  const chartM = garment.sizes?.[refSizeKey] || garment.sizes?.['M'] || garment.sizes?.[size] || Object.values(garment.sizes || {})[0] || {};
+  const refSizeKey = refSizeOf(garment);
+  const chartM = garment.sizes?.[refSizeKey] || garment.sizes?.[size] || Object.values(garment.sizes || {})[0] || {};
   const chartCurrent = garment.sizes?.[size] || chartM;
   const widthFactor = (chartCurrent.chest && chartM.chest) ? (chartCurrent.chest / chartM.chest) : 1.0;
   const lengthFactor = (chartCurrent.length && chartM.length) ? (chartCurrent.length / chartM.length) : 1.0;
@@ -2926,7 +2933,7 @@ function computeRefPoseTemplateFitData(item, avatar, ratio, mapPoint, centerShif
         // Browser check: using the typed-in arm length here double-counted it; with a photo-estimated
         // arm that was too short (52 cm at 165 cm), sleeves hung far past the hands on test avatars.
         const sizes = garment.sizes || {};
-        const refSleeve = sizes[garment.refSize || 'M']?.sleeve;
+        const refSleeve = sizes[refSizeOf(garment)]?.sleeve;
         const curSleeve = sizes[size]?.sleeve;
         const sizeDiff = (typeof refSleeve === 'number' && typeof curSleeve === 'number') ? (curSleeve - refSleeve) : 0;
         sleeveVisualEase = Math.max(-FIT_VISUAL.maxLenCm - 6, Math.min(FIT_VISUAL.maxLenCm + 6, sizeDiff + extra));
@@ -3438,7 +3445,7 @@ function computeAnchorTemplateFitData(item, avatar, ratio, mapPoint, centerShift
   const avatarShoulderWidth = avatar.shoulderPx ? avatar.shoulderPx * ratio : jointSpan * 1.28;
 
   // 2. Uniform Scale S (based on size M chart)
-  const chartM = garment.sizes?.['M'] || garment.sizes?.[size] || Object.values(garment.sizes || {})[0] || {};
+  const chartM = garment.sizes?.[refSizeOf(garment)] || garment.sizes?.[size] || Object.values(garment.sizes || {})[0] || {};
   const chartCurrent = garment.sizes?.[size] || chartM;
 
   let bodyShoulderCm = 39.0;
@@ -3647,7 +3654,7 @@ function computeGarmentWarpData(item, avatar, ratio, mapPoint, centerShiftX = 0,
   if (garment && garment.renderMode === 'template') {
     return computeTemplateFitData(item, avatar, ratio, mapPoint, centerShiftX, centerShiftY);
   }
-  const chart = garment.sizes[size] || garment.sizes["M"];
+  const chart = garment.sizes[size] || garment.sizes[refSizeOf(garment)];
   const anchors = garment.anchors;
   const l = avatar.landmarks;
 
@@ -3724,7 +3731,7 @@ function computeGarmentWarpData(item, avatar, ratio, mapPoint, centerShiftX = 0,
   const targetHemWidth   = bodyHemWidthCanvas   + (garmentHemCm   - bodyHipCm)   * 0.34 * canvasPxPerCm;
 
   const bodyOuterShoulderEdgePx = bodyShoulderWidthCanvas + 2 * dxOutward;
-  const chartM = garment.sizes['M'] || chart;
+  const chartM = garment.sizes[refSizeOf(garment)] || chart;
   const targetShoulderWidth = bodyOuterShoulderEdgePx + (chart.shoulder - (chartM.shoulder || 40.0)) * canvasPxPerCm;
 
   const srcShoulderMidX = (anchors.shoulderL[0] + anchors.shoulderR[0]) / 2;
@@ -6586,7 +6593,7 @@ async function renderStage() {
 
     } else {
       // Fallback for garments without anchors (e.g. sample items)
-      const chart = item.garment.sizes[item.size] || item.garment.sizes["M"];
+      const chart = item.garment.sizes[item.size] || item.garment.sizes[refSizeOf(item.garment)];
       const canvasPxPerCm = state.avatar.pxPerCm * ratio;
       const targetChestWidth = (chart?.chest || 100) * 0.34 * canvasPxPerCm;
       const scaleFactor = targetChestWidth / gImg.width;

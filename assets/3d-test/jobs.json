@@ -1,0 +1,29 @@
+[
+  {
+    "job_id": "14139b8b-e9fa-4763-87ec-1e63dafd5355",
+    "kind": "create",
+    "prompt": "Photorealistic full-body 3D human, exactly this person, same face, body shape and proportions, neutral A-pose with arms slightly away from the body, tight white t-shirt, black leggings, bare feet. Realistic skin and hair, PBR textures, clean single mesh, no background.",
+    "images": [
+      "plus-female.jpg"
+    ],
+    "time": "2026-12-22 14:26:31"
+  },
+  {
+    "job_id": "a151cf98-baa2-4b80-a758-bb53b801cf94",
+    "kind": "create",
+    "prompt": "Exactly this garment as a hollow 3D garment as if worn by an invisible person: open neck, open sleeve cuffs and open hem, no mannequin or body inside. Keep the exact color, materials, collar, zipper, pockets and proportions. Realistic fabric folds, PBR textures, clean single mesh, no background.",
+    "images": [
+      "brown-jacket.jpg"
+    ],
+    "time": "2026-12-22 14:53:58"
+  },
+  {
+    "job_id": "be0cdfea-bdea-4677-9696-56b0031e0047",
+    "kind": "create",
+    "prompt": "Photorealistic full-body 3D model of exactly the man in the photo: same face, same short dark hair, same slim average build and proportions, about 178 cm tall. Face: clean, smooth, evenly lit natural skin texture with no blotches, no dark speckles, no noise, no dirt; calm neutral expression, symmetrical eyes, natural nose and lips, clean hair. Pose: standing straight in a neutral A-pose, arms relaxed about 30 degrees away from the body, hands open with fingers slightly apart, feet shoulder width apart, bare feet. Clothing: simple tight white crew-neck t-shirt and tight black leggings, plain fabric with no logos. Clean single mesh, moderate polygon count suitable for real-time web rendering, high-resolution clean PBR textures, neutral even lighting baked out of the textures, no background, no shadows.",
+    "images": [
+      "avg-male.jpg"
+    ],
+    "time": "2026-12-22 15:26:11"
+  }
+]

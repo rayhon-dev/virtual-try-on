@@ -25,11 +25,12 @@ Open http://localhost:8000 (redirects to `dressing.html`). ES modules and MediaP
 `file://`, so a local server is required. While developing, keep DevTools → Network → **Disable
 cache** on (or run `npx http-server -p 8000 -c-1`), otherwise the browser may keep running old JS.
 
-### Gemini API key (avatar generation)
+### Gemini API key (avatar generation, garment analysis)
 
 Copy `js/local-config.example.js` to `js/local-config.js` and put your Google AI Studio key there.
 `js/local-config.js` is git-ignored. **Demo only:** the key is used from the browser; before any public
-deployment it must move to a server-side proxy.
+deployment it must move to a server-side proxy. Never put the key in chat, code or git, and never serve
+this folder through a public tunnel while the file is inside it (`http.server` serves every file).
 
 ---
 
@@ -45,6 +46,14 @@ deployment it must move to a server-side proxy.
 4. Clean-up tools: Magic Eraser, Brush Eraser, Restore Brush.
 5. Garment data: category, type, design fit (fitted/regular/relaxed/oversized), sleeve type,
    length style (regular / long coat), stretch, "AI image looks like size", size chart (cm).
+   - **AI fills it:** `garmentAI.js` asks Gemini once for the categories and can read a size-chart picture
+     (OCR). The admin only checks and fixes. Without a chart the template chart is used (never invented cm).
+   - **Measure from a photo (no AI):** photo of the real garment lying flat next to an A4 sheet →
+     `photoMeasure.js` finds the sheet, straightens the picture (1 px = known mm), cuts the garment out,
+     suggests the measuring points (shoulders, armpits, hem, cuff) and computes chest / length / shoulder /
+     sleeve / hem. The admin drags the points if needed; lines show their length in cm and a warning appears
+     when the chest is far from the hem (usually wrong armpit points). "Rotate 90°" fixes a sideways photo.
+     "Take it with the camera" (phone, needs HTTPS or localhost) guides the distance/tilt and auto-captures.
 6. Saved in the browser's IndexedDB.
 
 ### 2. User creates an avatar (`dressing.html`, once per user)
@@ -83,6 +92,11 @@ js/core/avatarGen.js  Gemini avatar generation + prompt
 js/core/geminiValidate.js, photoCheck.js   input/output checks
 js/core/garmentImage.js   background removal, Magic Eraser
 js/core/garmentStore.js   garments in IndexedDB
+js/core/garmentAI.js      Gemini garment analysis + size-chart reading, chart building/validation
+js/core/sizeLabels.js     size labels (S/M/L, numeric) helpers
+js/core/photoMeasure.js   A4 detection, straightening, garment mask, measuring points (pure pixel code)
+js/core/cameraGuide.js    live-camera checks (sheet size, tilt, cut-off) and auto-capture counter
+js/core/chartBuilder.js   size chart tables from measured/known values
 js/core/storage.js        body measurements (fields, validation, localStorage)
 js/core/data.js           JSON loading
 js/ui/catalogPanel.js     catalog helpers
@@ -92,7 +106,10 @@ data/defaultCharts.json   size chart templates for the admin
 lib/mediapipe/            MediaPipe Tasks Vision + pose model (local)
 assets/garments/          built-in garment images
 docs/                     personal notes (local only, git-ignored)
-tests/                    fitEngine tests, photo check test, visual try-on grid
+tests/                    unit tests (Node) + visual test pages
+tools/                    import-catalog.mjs (publishing), model_api.py (3D experiment, optional)
+assets/mannequins/        standard mannequin images
+assets/3d-test/           3D experiment outputs (not used by the app)
 ```
 
 Storage: garments → IndexedDB `vto-garments`; avatar → IndexedDB `FitCheckDressingDB`;
@@ -102,6 +119,10 @@ measurements → localStorage `fitcheck.body.v1`. Everything stays in the curren
 
 ## Tests
 
+Node (no install needed): `for f in photoMeasure cameraGuide garmentAI sizeLabels chartBuilder; do node tests/$f.test.mjs; done`
+
+- `tests/photoMeasure.test.mjs` (14 cases, synthetic photo with known geometry), `cameraGuide`, `garmentAI`,
+  `sizeLabels`, `chartBuilder`.
 - `tests/fitEngine.test.html`: 32 fit engine cases (also runnable with Node via `runAll`).
 - `tests/photoCheck.test.html`: photo validation.
 - `tests/tryon-grid.html`: **visual test grid**. It renders every test avatar (7 body types in
@@ -119,6 +140,31 @@ measurements → localStorage `fitcheck.body.v1`. Everything stays in the curren
 - **AI image per try-on:** realistic but expensive and slow, and it does not show size differences.
 - **Template fit (current):** works with any shop photo + size chart, AI only once per user/garment,
   realistic photo-based avatar, size differences visible in the picture and in the numbers.
+
+## Measuring from a photo: accuracy (honest)
+
+Tested on 6 real garments (T-shirt, blazer, puffer jacket, hoodie, cardigan, sweater) against a tape measure.
+
+- **Plain garments (T-shirt, blazer):** fully automatic result within about 3 cm on every measure.
+- **Harder garments (hoodie, cardigan, sweater, puffer):** the automatic points are wrong in places (errors of 9-13 cm
+  on chest, shoulder, sleeve or ribbed hem). The admin page shows a yellow warning for each suspicious value
+  (chest vs hem, shoulder vs chest, sleeve vs length); after the admin drags the flagged points (about a minute) every
+  measure is within about 4 cm of the tape (most within 1-2 cm).
+- With correctly placed points the geometry itself is accurate to 1-2 cm, so the remaining error is automatic point
+  placement. The rules were tuned on only 6 garments: expect larger automatic errors on new types.
+- **To remove the manual step** a keypoint model must be trained on labelled flat-lay garment photos (rough estimate: 200-300
+  photos for a usable prototype, 500-1000 for reliable 1-2 cm). Next step: save every admin-corrected garment as training data.
+- Best photo: sheet about 25-35% of the picture, camera straight above (tilt under 3%), contrasting floor, sheet not
+  touching the garment. Puffy garments add parallax error. A hood is cut off (garment type Hoodie) because it does not
+  decide the fit. Tried and rejected: Gemini placing the points (unstable between photos). Similar systems in the
+  literature report about 1-3% error under controlled conditions.
+
+## 3D experiment (not part of the app)
+
+A 3D avatar + garment try-on was tried through an external model API (`tools/model_api.py`, viewer
+`tests/viewer3d.html`, outputs in `assets/3d-test/`). The API token is read only from the
+`MODEL_API_TOKEN` environment variable. Result: needs per-garment 3D generation, too slow/inconsistent for
+the catalog, so the app stays 2D.
 
 ## Limitations
 

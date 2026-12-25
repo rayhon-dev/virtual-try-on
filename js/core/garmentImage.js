@@ -384,6 +384,22 @@ export function medianGarmentColor(rgba, alpha, w, h, step = 5) {
   return [med(R), med(G), med(B)];
 }
 
+/**
+ * Skin by HUE: skin and flesh-pink edge pixels sit at about 340-33 degrees, cream / ivory garment parts (plackets,
+ * ribbing, cuffs) at about 38-50 degrees, so they are told apart even when both are pale.
+ */
+export function isSkinTone(r, g, b) {
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  if (!mx || d / mx < 0.1 || r < mx - 2) return false;        // needs a visible tint with red dominant
+  let h = 60 * ((g - b) / d);                                   // red is the max channel: -60..60
+  if (h < 0) h += 360;
+  const sat = d / mx;
+  // Shaded cream drifts to ~30-37 degrees with low saturation (~0.1); real skin at the same hue is clearly more saturated.
+  if (h >= 335) return true;
+  if (h <= 26) return true;
+  return h <= 33 && sat >= 0.17;
+}
+
 const dist3 = (r, g, b, c) => Math.hypot(r - c[0], g - c[1], b - c[2]);
 
 /**
@@ -405,7 +421,7 @@ export function removeCuffSkin(alpha, rgba, w, h, segs, garmentRGB, minDist = 55
       if (Math.hypot(x - (A.x + t * dx), y - (A.y + t * dy)) > rad) continue;
       const r = rgba[p * 4], g = rgba[p * 4 + 1], b = rgba[p * 4 + 2];
       const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      const skinHue = r > b + 14 && r >= g - 4 && lum > 55;
+      const skinHue = lum > 55 && isSkinTone(r, g, b);
       if (skinHue && dist3(r, g, b, garmentRGB) > minDist) { alpha[p] = 0; removed++; }
     }
   }

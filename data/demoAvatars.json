@@ -1,5 +1,5 @@
 {
-  "_note": "Ready-made standard-pose demo models (AI-generated fictional people) for visitors who do not upload a photo. Measurements (cm) are fixed values estimated from each photo, so a demo model always gives the same size results; they are saved as the body when the model is picked.",
+  "_note": "Ready-made standard-pose demo models (AI-generated fictional people) for visitors who do not upload a photo. Measurements (cm) are fixed values estimated from each photo, so a demo model always gives the same size results; they are saved as the body when the model is picked. Re-estimated by body build as seen in each photo (slim / average / plus); the photos cannot show height, so height is a fixed label.",
   "avatars": [
     {
       "id": "petite-female",
@@ -9,10 +9,10 @@
       "h": 152,
       "measurements": {
         "height": 152,
-        "chest": 82,
+        "chest": 80,
         "waist": 62,
-        "hip": 87,
-        "shoulder": 35.5,
+        "hip": 86,
+        "shoulder": 35,
         "armLength": 51.5,
         "torsoLength": 46
       }
@@ -25,10 +25,10 @@
       "h": 166,
       "measurements": {
         "height": 166,
-        "chest": 87.5,
-        "waist": 66.5,
-        "hip": 92.5,
-        "shoulder": 38,
+        "chest": 88,
+        "waist": 68,
+        "hip": 94,
+        "shoulder": 37.5,
         "armLength": 56,
         "torsoLength": 51
       }
@@ -41,10 +41,10 @@
       "h": 182,
       "measurements": {
         "height": 182,
-        "chest": 95,
-        "waist": 72,
-        "hip": 100.5,
-        "shoulder": 41.5,
+        "chest": 86,
+        "waist": 66,
+        "hip": 93,
+        "shoulder": 39,
         "armLength": 61,
         "torsoLength": 54
       }
@@ -57,10 +57,10 @@
       "h": 165,
       "measurements": {
         "height": 165,
-        "chest": 96,
-        "waist": 72.5,
-        "hip": 101.5,
-        "shoulder": 41.5,
+        "chest": 108,
+        "waist": 92,
+        "hip": 118,
+        "shoulder": 42,
         "armLength": 56,
         "torsoLength": 51
       }
@@ -73,10 +73,10 @@
       "h": 178,
       "measurements": {
         "height": 178,
-        "chest": 101,
-        "waist": 90,
-        "hip": 99,
-        "shoulder": 43.5,
+        "chest": 97,
+        "waist": 82,
+        "hip": 97,
+        "shoulder": 45,
         "armLength": 60,
         "torsoLength": 55.5
       }
@@ -89,10 +89,10 @@
       "h": 175,
       "measurements": {
         "height": 175,
-        "chest": 119.5,
-        "waist": 108,
-        "hip": 109.5,
-        "shoulder": 49.5,
+        "chest": 118,
+        "waist": 112,
+        "hip": 112,
+        "shoulder": 49,
         "armLength": 59.5,
         "torsoLength": 56.5
       }

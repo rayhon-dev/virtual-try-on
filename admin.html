@@ -28,41 +28,125 @@
   <!-- Main Content -->
   <main class="admin-main">
     <div class="admin-intro">
-      <h2 style="font-size:1.5rem;font-weight:600;margin:0 0 6px;">Add New Garment to Wardrobe</h2>
-      <p>Upload a clean garment photo, position the 2D fitting anchors, and configure the size chart in centimetres.</p>
+      <h2 style="font-size:1.5rem;font-weight:600;margin:0 0 6px;">Add New Garment</h2>
+      <p>Follow the steps from top to bottom. The AI fills most fields for you: you only check them and fix mistakes.</p>
+      <nav class="step-nav">
+        <a href="#card-worn"><b>1</b> Worn photo</a>
+        <a href="#card-upload"><b>2</b> Cut</a>
+        <a href="#card-details"><b>3</b> Check details</a>
+        <a href="#card-chart"><b>4</b> Sizes</a>
+        <a href="#card-save"><b>5</b> Save</a>
+      </nav>
     </div>
 
-    <!-- CARD 1: Upload Image & Guidelines -->
-    <section class="admin-card" id="card-upload">
+    <!-- STEP 1: Worn photo -->
+    <section class="admin-card" id="card-worn">
       <div class="card-heading">
         <span class="step-num">1</span>
-        <h2>Garment Photo & Background</h2>
-        <span class="sub">PNG, JPG, WebP · Min width 800px · Max 5MB</span>
+        <h2>Make and upload the worn photo</h2>
+        <span class="sub">The garment on the standard mannequin (made in the Gemini app)</span>
       </div>
-
-      <div class="upload-grid">
-        <!-- Upload Controls & Preview -->
-        <div style="display:flex;flex-direction:column;gap:14px;">
-          <div style="display:flex;gap:10px;align-items:center;">
-            <input type="file" id="garment-file-input" accept="image/png,image/jpeg,image/webp" style="display:none;">
-            <button type="button" class="btn btn-primary" id="select-image-btn" style="font-size:0.875rem;">Upload Garment Photo</button>
-            <span id="file-name-label" class="muted text-sm">No photo chosen yet</span>
+      <div id="mannequin-pick" style="font-size:0.8125rem;padding:10px 12px;background:var(--paper-2);border:1px solid var(--line);border-radius:6px;margin-bottom:12px;">
+        <div style="margin-bottom:6px;"><strong>A. Pick the mannequin and copy the prompt</strong> <span class="muted">(the suit colour must differ from the garment: a green garment needs the magenta mannequin)</span></div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+          <input type="file" id="product-photo-input" accept="image/*" style="display:none;">
+          <button type="button" class="btn btn-ghost" id="product-photo-btn" style="border:1px solid var(--line);font-size:0.8125rem;" title="The AI looks at the product photo and picks the mannequin colour (and gender).">🔎 Choose by product photo (AI)</button>
+          <span class="muted">or set by hand:</span>
+          <select id="mannequin-gender" class="form-select" style="width:auto;padding:3px 8px;"><option value="female">Female</option><option value="male">Male</option></select>
+          <select id="mannequin-suit" class="form-select" style="width:auto;padding:3px 8px;"><option value="green">Green suit</option><option value="magenta">Magenta suit</option></select>
+          <span id="mannequin-pick-note" class="muted"></span>
+        </div>
+        <div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;">
+          <div><img id="ai-mannequin-img" alt="standard mannequin" style="height:150px;border-radius:6px;border:1px solid var(--line);display:block;"><a id="ai-mannequin-link" download>Download this mannequin</a></div>
+          <div style="flex:1;min-width:260px;">
+            <textarea id="ai-prompt-text" class="form-input" rows="6" readonly style="font-size:0.74rem;width:100%;"></textarea>
+            <button type="button" class="btn btn-ghost" id="ai-prompt-copy" style="border:1px solid var(--line);margin-top:6px;">Copy prompt</button>
+            <span class="muted"> In the Gemini app: image 1 = this mannequin, image 2 = the garment photo.</span>
+          </div>
+        </div>
+      </div>
+      <div style="margin-bottom:6px;"><strong style="font-size:0.8125rem;">B. Upload the result from Gemini</strong></div>
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+          <input type="file" id="ref-image-input" accept="image/*" style="display:none;">
+          <button type="button" class="btn btn-primary" id="select-ref-image-btn">Choose worn photo</button>
+          <span id="ref-file-name" class="text-sm muted">No photo chosen yet</span>
+          <button type="button" class="btn btn-ghost text-xs" id="clear-ref-image-btn" style="display:none; color:var(--danger); border:1px solid var(--line);">Remove</button>
+        </div>
+        <div class="muted text-sm">As soon as the photo is chosen, the AI reads the garment and fills Step 3 and the legs/neckline options of Step 2. Yellow-outlined fields are the ones it was not sure about.</div>
+        <div id="ref-pose-status" style="display:none; font-size:0.8125rem;"></div>
+        <div id="ai-status" class="notice-banner" style="display:none;font-size:0.8125rem;"></div>
+        <div id="ai-result" style="display:none;font-size:0.8125rem;"></div>
+        
+        <details style="font-size:0.8125rem;">
+          <summary style="cursor:pointer;font-weight:600;">Detected pose (technical, usually no need to look)</summary>
+          <!-- Preview canvas with detected landmarks overlaid -->
+          <div id="ref-preview-wrap" style="display:none; flex-direction:column; gap:6px;">
+            <span class="text-xs muted" style="font-weight:600;">Detected Reference Pose Landmarks:</span>
+            <div style="max-width:100%; max-height:360px; border:1px solid var(--line); border-radius:6px; overflow:hidden; background:#111; display:flex; justify-content:center; align-items:center;">
+              <canvas id="ref-pose-canvas" style="max-width:100%; max-height:360px; object-fit:contain;"></canvas>
+            </div>
           </div>
 
-          <div class="checker-box" id="upload-preview-box">
-            <span id="upload-placeholder-text" class="muted text-sm">Image preview appears here</span>
-            <img id="upload-preview-img" alt="Garment preview" style="display:none;">
-          </div>
+          
+        </details>
+      </div>
+    </section>
 
-          <!-- Background Removal Actions -->
+    <!-- STEP 2: Cut -->
+    <section class="admin-card" id="card-upload">
+      <div class="card-heading">
+        <span class="step-num">2</span>
+        <h2>Cut the garment</h2>
+        <span class="sub">Removes the mannequin; the options below were set by the AI</span>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap;">
+          <div style="display:flex; align-items:center; gap:6px;">
+            <label for="cut-legs-select" class="text-xs" style="font-weight:600; white-space:nowrap;">Mannequin suit:</label>
+            <select id="cut-legs-select" class="form-select" style="font-size:0.8125rem; padding:3px 8px; width:auto;">
+              <option value="black">Black leggings (old)</option>
+              <option value="green" selected>Green suit</option>
+              <option value="magenta">Magenta suit</option>
+            </select>
+          </div>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <label for="cut-neckline-select" class="text-xs" style="font-weight:600; white-space:nowrap;">Neckline:</label>
+            <select id="cut-neckline-select" class="form-select" style="font-size:0.8125rem; padding:3px 8px; width:auto;">
+              <option value="closed" selected>Closed / High collar</option>
+              <option value="crew">Crew / Round neck</option>
+              <option value="openV">Open V-neck (top underneath shows)</option>
+              <option value="collar">Shirt / Lapel collar</option>
+            </select>
+          </div>
+          <label style="display:flex; align-items:center; gap:6px; font-size:0.8125rem; cursor:pointer; user-select:none;">
+            <input type="checkbox" id="cut-garment-white" style="cursor:pointer;">
+            <span>Garment is white / very light</span>
+          </label>
+        </div>
+        <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary" id="cut-garment-btn" style="font-weight:600;">✂️ Cut garment</button>
+          <span class="muted text-sm">Needs the worn photo from Step 1.</span>
+        </div>
+        <div id="cut-status-msg" style="display:none; font-size:0.8125rem;"></div>
+        <div id="auto-align-badge" style="display:none; padding:8px 12px; background:rgba(16, 185, 129, 0.12); border:1px solid rgba(16, 185, 129, 0.4); border-radius:6px; color:#10b981; font-weight:600; font-size:0.8125rem; align-items:center; gap:8px;">
+            <span>✓ Automatically aligned (cut from worn reference)</span>
+          </div>
+        <div class="checker-box" id="upload-preview-box">
+          <span id="upload-placeholder-text" class="muted text-sm">The cut garment appears here</span>
+          <img id="upload-preview-img" alt="Cut garment preview" style="display:none;">
+        </div>
+        <details style="font-size:0.8125rem;" id="fix-cut-details">
+          <summary style="cursor:pointer;font-weight:600;">Fix the cut by hand (eraser / restore brush) — only if something is wrong</summary>
+          <div style="margin-top:10px;">
           <div id="bg-remove-section" style="display:none;flex-direction:column;gap:12px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+            <div style="display:none;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
               <span class="text-sm" style="color:var(--ink-soft);font-weight:600;">Photo has solid background:</span>
               <button type="button" class="btn btn-primary" id="remove-bg-btn" style="font-size:0.8125rem;">Remove Background</button>
             </div>
 
             <!-- Tolerance Slider -->
-            <div style="background:var(--paper-2);padding:10px 14px;border:1px solid var(--line);border-radius:6px;display:flex;flex-direction:column;gap:6px;">
+            <div style="display:none;background:var(--paper-2);padding:10px 14px;border:1px solid var(--line);border-radius:6px;flex-direction:column;gap:6px;">
               <div style="display:flex;justify-content:space-between;align-items:center;">
                 <label for="tolerance-slider" class="text-sm" style="font-weight:600;">Tolerance: <span id="tolerance-val" style="font-family:var(--font-mono);color:var(--accent);">22</span></label>
                 <span class="text-xs muted">(8 = strict, 22 = default, 40 = loose)</span>
@@ -111,48 +195,23 @@
               </div>
             </div>
           </div>
-        </div>
-
-        <!-- Format Guidelines Box (from 3B) -->
-        <div class="guide-box">
-          <h4>Garment Image Format Guide</h4>
-          <p>For optimal virtual try-on drape and alignment, follow these criteria:</p>
-          <ul>
-            <li><strong>View:</strong> Direct FRONT view, flat-lay or ghost mannequin.</li>
-            <li><strong>Subject:</strong> Garment only (no person, model, or hanger visible).</li>
-            <li><strong>Sleeves:</strong> Hanging straight down close to body (10–15° angle, not spread wide).</li>
-            <li><strong>Symmetry:</strong> Left and right sides reasonably symmetric.</li>
-            <li><strong>Margin:</strong> Whole garment visible with a small border margin.</li>
-            <li><strong>Background:</strong> Transparent PNG (best) or uniform white/light grey.</li>
-            <li><strong>Resolution:</strong> High resolution (min 800px, ideally 1000px+).</li>
-            <li><strong>Lighting:</strong> Flat, even lighting with no harsh background cast shadows.</li>
-          </ul>
-          <div class="guide-bad">
-            <strong>Avoid:</strong> Sleeves spread like wings (causes cape-like distortion), folded hems, side angles, or model wearers.
           </div>
-        </div>
+        </details>
       </div>
     </section>
 
-    <!-- CARD 2: Garment Details -->
+    <!-- STEP 3: Details -->
     <section class="admin-card" id="card-details">
       <div class="card-heading">
-        <span class="step-num">2</span>
-        <h2>Garment Details</h2>
-        <span class="sub">Identification & Physical Characteristics</span>
+        <span class="step-num">3</span>
+        <h2>Check the details</h2>
+        <span class="sub">Filled by the AI: change anything that is wrong</span>
       </div>
-
       <div class="details-form-grid">
         <div class="form-group" style="grid-column: span 2;">
           <label for="garment-name">Garment Name</label>
           <input type="text" id="garment-name" class="form-input" placeholder="e.g. Classic Merino Crewneck">
         </div>
-
-        <div class="form-group">
-          <label for="garment-id">Slug ID <span class="tooltip-hint">(auto-generated, unique)</span></label>
-          <input type="text" id="garment-id" class="form-input" placeholder="classic-merino-crewneck">
-        </div>
-
         <div class="form-group">
           <label for="garment-category">Category</label>
           <select id="garment-category" class="form-select">
@@ -160,7 +219,6 @@
             <option value="outerwear">Outerwear</option>
           </select>
         </div>
-
         <div class="form-group">
           <label for="garment-type">Garment Type</label>
           <select id="garment-type" class="form-select">
@@ -173,7 +231,6 @@
             <option value="coat">Coat</option>
           </select>
         </div>
-
         <div class="form-group">
           <label for="garment-gender">Gender</label>
           <select id="garment-gender" class="form-select">
@@ -182,7 +239,6 @@
             <option value="unisex">Unisex</option>
           </select>
         </div>
-
         <div class="form-group">
           <label for="garment-design-fit">Design Fit</label>
           <select id="garment-design-fit" class="form-select">
@@ -192,7 +248,6 @@
             <option value="oversized">Oversized</option>
           </select>
         </div>
-
         <div class="form-group">
           <label for="garment-sleeve-type">Sleeve Type</label>
           <select id="garment-sleeve-type" class="form-select">
@@ -201,15 +256,6 @@
             <option value="none">Sleeveless</option>
           </select>
         </div>
-
-        <div class="form-group">
-          <label for="garment-sleeve-style">Sleeve Construction</label>
-          <select id="garment-sleeve-style" class="form-select">
-            <option value="set-in">Set-in shoulder (classic / jacket / shirt)</option>
-            <option value="drop">Drop-shoulder (oversized / hoodie / sweater)</option>
-          </select>
-        </div>
-
         <div class="form-group">
           <label for="garment-length-style">Length Style</label>
           <select id="garment-length-style" class="form-select">
@@ -218,26 +264,41 @@
             <option value="long">Long coat (knee / calf) – length not scored</option>
           </select>
         </div>
-
+        <div class="form-group">
+          <label for="garment-ref-size">The worn photo looks like size <span class="tooltip-hint" title="Which size row does the garment in the Gemini photo look like? Usually the middle one. Other sizes are drawn smaller/larger relative to it.">(usually M)</span></label>
+          <select id="garment-ref-size" class="form-select"><option value="M" selected>M</option></select>
+        </div>
+      </div>
+      <details style="margin-top:14px;font-size:0.8125rem;">
+        <summary style="cursor:pointer;font-weight:600;">More options (also filled by the AI)</summary>
+        <div class="details-form-grid" style="margin-top:12px;">
+        <div class="form-group">
+          <label for="garment-id">Slug ID <span class="tooltip-hint">(auto-generated, unique)</span></label>
+          <input type="text" id="garment-id" class="form-input" placeholder="classic-merino-crewneck">
+        </div>
+        <div class="form-group">
+          <label for="garment-sleeve-style">Sleeve Construction</label>
+          <select id="garment-sleeve-style" class="form-select">
+            <option value="set-in">Set-in shoulder (classic / jacket / shirt)</option>
+            <option value="drop">Drop-shoulder (oversized / hoodie / sweater)</option>
+          </select>
+        </div>
         <div class="form-group">
           <label style="display:flex;align-items:center;gap:8px;font-weight:500;">
             <input type="checkbox" id="garment-belted">
             Belted / cinched waist <span class="tooltip-hint" title="A belt or drawstring pulls the waist in, so the garment's flat waist width is not scored">(waist not scored)</span>
           </label>
         </div>
-
         <div class="form-group">
           <label for="garment-stretch">Fabric Stretch <span class="tooltip-hint" title="Fraction of stretch, e.g. 0.02 = 2%, 0.10 = 10%">(fraction 0–0.3)</span></label>
           <input type="number" id="garment-stretch" class="form-input" min="0" max="0.3" step="0.01" value="0.05">
         </div>
-
         <div class="form-group" style="display:flex; align-items:flex-end; padding-bottom:6px;">
           <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.8125rem; margin:0; user-select:none;">
             <input type="checkbox" id="garment-gathered-hem" style="width:16px; height:16px; cursor:pointer;">
             <span>Gathered / ribbed hem <span class="text-xs muted">(hoodie / sweater)</span></span>
           </label>
         </div>
-
         <div class="form-group">
           <label for="garment-color">Main Colour</label>
           <div style="display:flex;align-items:center;gap:10px;">
@@ -245,7 +306,6 @@
             <span id="garment-color-hex" class="form-text text-sm font-mono" style="font-family:var(--font-mono)">#161616</span>
           </div>
         </div>
-
         <div class="form-group">
           <label for="garment-chart-type">Size Chart Type</label>
           <select id="garment-chart-type" class="form-select">
@@ -253,97 +313,216 @@
             <option value="official">Official Chart</option>
           </select>
         </div>
+          <div class="form-group">
+            <label for="garment-mannequin-torso">Mannequin torso (cm)</label>
+            <input type="number" id="garment-mannequin-torso" class="form-input" value="46" min="30" max="70" step="0.5">
+            <span class="text-xs muted" id="torso-hint">(standard mannequin: female 46, male 50 cm; set automatically from Gender)</span>
+          </div>
+        </div>
+      </details>
+      <input type="checkbox" id="garment-render-mode" value="template" checked style="display:none;">
+    </section>
 
-        <div class="form-group" style="grid-column: span 2; display:flex; align-items:center; gap:10px; margin-top:6px; padding:10px; background:var(--paper-2); border:1px solid var(--line); border-radius:6px;">
-          <input type="checkbox" id="garment-render-mode" value="template" style="width:18px;height:18px;cursor:pointer;">
-          <div>
-            <label for="garment-render-mode" style="margin:0;cursor:pointer;font-weight:600;display:block;">Standard-pose AI image (template fit)</label>
-            <span class="text-xs muted">Preserves drop-shoulders, collar height, and AI ghost-mannequin proportions with uniform scale.</span>
-            <div style="margin-top:8px; display:flex; align-items:center; gap:8px;">
-              <label for="garment-ref-size" class="text-xs" style="margin:0;">AI image looks like size</label>
-              <select id="garment-ref-size" style="width:auto;">
-                <option value="S">S</option>
-                <option value="M" selected>M</option>
-                <option value="L">L</option>
-                <option value="XL">XL</option>
-              </select>
+    <!-- STEP 4: Size chart -->
+    <!-- CARD 4: Size Chart Table -->
+    <section class="admin-card" id="card-chart">
+      <div class="card-heading">
+        <span class="step-num">4</span>
+        <h2>Size Chart (cm)</h2>
+        <span class="sub">Full circumferences & linear measurements</span>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <span class="text-sm muted">Sizes are written exactly as the shop prints them (XS, S-M, 3XL ...). Add or remove rows as needed.</span>
+        <button type="button" class="btn btn-ghost" id="fill-default-chart-btn" style="border:1px solid var(--line);font-size:0.8125rem;">⚡ Fill Default Chart</button>
+      </div>
+
+      <details id="paste-chart-details" style="margin-bottom:12px; padding:8px 12px; background:var(--paper-2); border:1px solid var(--line); border-radius:6px;">
+        <summary style="cursor:pointer; font-size:0.8125rem; font-weight:600; color:var(--accent); user-select:none;">📋 Paste size chart from shop</summary>
+        <div style="margin-top:8px;">
+          <textarea id="paste-chart-input" rows="4" class="form-input" style="width:100%; font-family:var(--font-mono); font-size:0.78rem;" placeholder="Paste table (e.g. Size Chest Waist Shoulder Sleeve Length Hem&#10;M 96 80 40 60 62 96) or single size (e.g. Chest: 96, Waist: 80, Length: 62)"></textarea>
+          <div style="display:flex; align-items:center; gap:10px; margin-top:8px;">
+            <button type="button" class="btn btn-primary" id="apply-pasted-chart-btn" style="font-size:0.8125rem;">Parse &amp; Fill Chart</button>
+            <span id="paste-chart-status" class="text-xs muted"></span>
+          </div>
+        </div>
+      </details>
+
+      <div style="font-size:0.8125rem;margin-bottom:12px;padding:10px 12px;background:var(--paper-2);border:1px solid var(--line);border-radius:6px;">
+        <div style="margin-bottom:6px;"><strong>Shop size table:</strong> <span class="muted">paste a screenshot of the shop's size table. The AI fills this table: from centimetres, or from size numbers like 44-48, or from the template.</span></div>
+        <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <span class="muted">Have a shop size table? </span>
+          <input type="file" id="ai-chart-input" accept="image/*" style="display:none;">
+          <div id="ai-chart-drop" tabindex="0" style="flex:1;min-width:230px;padding:8px 12px;border:2px dashed var(--line);border-radius:6px;text-align:center;cursor:pointer;" title="Click here, then press Ctrl+V (or drop an image / click to choose a file)"><strong>📋 Paste the table screenshot here (Ctrl+V)</strong> <span class="muted">or drop / click to choose a file</span></div>
+          <span id="ai-chart-name" class="muted text-sm"></span>
+        </div>
+      </div>
+      <details id="pm-box" style="margin-bottom:12px;border:1px solid var(--line);border-radius:6px;background:var(--paper-2);font-size:0.8125rem;">
+        <summary style="padding:10px 12px;cursor:pointer;"><strong>&#128207; Measure from a photo</strong> <span class="muted">(real garment + A4 sheet)</span></summary>
+        <div style="padding:0 12px 12px;">
+          <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start;">
+            <svg viewBox="0 0 320 210" width="260" role="img" aria-label="How to place the garment and the A4 sheet" style="flex:0 0 auto;border-radius:6px;">
+              <rect width="320" height="210" fill="#3b3733"/>
+              <polygon points="62,34 90,34 100,42 124,34 152,34 190,58 172,88 150,76 150,176 62,176 62,76 40,88 22,58" fill="#243b6b"/>
+              <rect x="206" y="52" width="84" height="118" fill="#f2f2ee"/>
+              <text x="248" y="116" font-size="20" font-weight="700" fill="#555" text-anchor="middle">A4</text>
+              <text x="106" y="112" font-size="11" fill="#cdd6ee" text-anchor="middle">garment</text>
+              <text x="106" y="125" font-size="11" fill="#cdd6ee" text-anchor="middle">(flat)</text>
+              <text x="160" y="16" font-size="11" fill="#ffd27a" text-anchor="middle">phone straight above, pointing DOWN</text>
+              <path d="M160 20 V30" stroke="#ffd27a" stroke-width="2"/><path d="M155 26 L160 32 L165 26" stroke="#ffd27a" stroke-width="2" fill="none"/>
+              
+            </svg>
+            <ol style="margin:0;padding-left:18px;flex:1;min-width:260px;line-height:1.5;">
+              <li>Lay the garment <strong>flat</strong> on a plain floor in a <strong>different colour</strong> (dark is best), neckline at the <strong>top</strong>, sleeves spread a little.</li>
+              <li>Put a <strong>white A4 sheet</strong> next to it (not touching, all 4 corners visible).</li>
+              <li>Take the photo from <strong>straight above</strong>, whole garment and sheet in the picture.</li>
+              <li>Check the points and <strong>drag</strong> any that is not exactly in place.</li>
+            </ol>
+          </div>
+          <div style="margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <input type="file" id="pm-input" accept="image/*" style="display:none;">
+            <div id="pm-drop" tabindex="0" style="flex:1;min-width:230px;padding:8px 12px;border:2px dashed var(--line);border-radius:6px;text-align:center;cursor:pointer;background:#fff;">&#128247; <strong>Choose the photo</strong> (or drop it here)</div>
+            <button type="button" class="btn btn-ghost" id="pm-cam-open" style="border:1px solid var(--line);font-size:0.8125rem;" title="Opens the camera and tells you to move closer/back or hold the phone straight. Needs a phone (or https://).">&#128247; Take it with the camera</button>
+            <button type="button" class="btn btn-ghost" id="pm-rotate" style="border:1px solid var(--line);font-size:0.8125rem;" title="Turns the photo 90 degrees clockwise. The neckline must be at the TOP of the picture.">&#8635; Rotate 90&deg;</button>
+            <label>this garment is size <select id="pm-size" class="form-select" style="width:auto;padding:3px 8px;"><option>M</option></select></label>
+            <label title="How much the chest grows from one size to the next. The other sizes are filled with it.">next size +<input type="number" id="pm-step" class="form-input" value="4" step="0.5" min="0" style="width:56px;display:inline-block;"> cm</label>
+            <label title="Raise it if the floor is uneven or has shadows and the garment outline looks too big; lower it if parts of the garment are missing.">sensitivity <input type="range" id="pm-sens" min="15" max="90" value="38" style="width:100px;vertical-align:middle;"></label>
+          </div>
+          <div id="pm-cam" style="display:none;position:relative;margin-top:8px;max-width:520px;background:#000;border-radius:6px;overflow:hidden;">
+            <video id="pm-cam-video" playsinline muted autoplay style="width:100%;display:block;"></video>
+            <canvas id="pm-cam-overlay" style="position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;"></canvas>
+            <div id="pm-cam-msg" style="position:absolute;left:0;right:0;top:0;padding:8px 10px;font-weight:600;color:#fff;background:rgba(176,0,32,0.85);"></div>
+            <div style="position:absolute;left:0;right:0;bottom:0;padding:8px;display:flex;gap:8px;justify-content:center;background:rgba(0,0,0,0.45);">
+              <button type="button" class="btn btn-primary" id="pm-cam-shot" style="font-size:0.8125rem;">Take the photo now</button>
+              <button type="button" class="btn btn-ghost" id="pm-cam-close" style="background:#fff;font-size:0.8125rem;">Close</button>
             </div>
-            <div style="margin-top:6px; display:flex; align-items:center; gap:8px;">
-              <label for="garment-mannequin-torso" class="text-xs" style="margin:0;">Mannequin torso (cm)</label>
-              <input type="number" id="garment-mannequin-torso" value="46" min="30" max="70" step="0.5" style="width:65px; padding:3px 6px; font-size:0.8125rem;">
-              <span class="text-xs muted">(default 46 cm)</span>
-            </div>
-            <span class="text-xs muted">Other sizes are drawn smaller/larger relative to this one.</span>
+          </div>
+          <div id="pm-status" class="muted" style="margin-top:8px;"></div>
+          <canvas id="pm-canvas" style="display:none;width:100%;max-width:900px;margin-top:8px;touch-action:none;cursor:crosshair;border:1px solid var(--line);border-radius:6px;background:#222;"></canvas>
+          <div id="pm-warn" style="display:none;margin-top:8px;padding:8px 10px;border-radius:6px;background:#fff4e5;color:#7a4b00;border:1px solid #f0c27b;"></div>
+          <table id="pm-result" style="display:none;margin-top:8px;border-collapse:collapse;">
+            <thead><tr><th style="text-align:left;padding:2px 10px 2px 0;">Measure</th><th style="padding:2px 10px;">From photo (cm)</th></tr></thead>
+            <tbody>
+              <tr><td>Chest (armpit to armpit &times; 2)</td><td id="pm-v-chest" style="text-align:center;font-weight:700;"></td></tr>
+              <tr><td>Length (shoulder seam at the neck to hem)</td><td id="pm-v-length" style="text-align:center;font-weight:700;"></td></tr>
+              <tr><td>Shoulder (seam to seam)</td><td id="pm-v-shoulder" style="text-align:center;font-weight:700;"></td></tr>
+              <tr><td>Sleeve (shoulder point to cuff)</td><td id="pm-v-sleeve" style="text-align:center;font-weight:700;"></td></tr>
+              <tr><td>Hem (&times; 2)</td><td id="pm-v-hem" style="text-align:center;font-weight:700;"></td></tr>
+            </tbody>
+          </table>
+          <div style="margin-top:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary" id="pm-corners-btn" style="display:none;font-size:0.8125rem;">Use these corners</button>
+            <button type="button" class="btn btn-primary" id="pm-apply-btn" style="display:none;font-size:0.8125rem;">Use these measurements in the chart</button>
+            <label class="muted" style="font-size:0.8125rem;display:flex;gap:6px;align-items:center;" title="Keeps the photo and the points (suggested and corrected) in this browser only, to train an automatic point finder later.">
+              <input type="checkbox" id="pm-collect" checked> Keep this photo + points as training data (this browser only)
+            </label>
+            <button type="button" class="btn btn-ghost" id="pm-export-btn" style="border:1px solid var(--line);font-size:0.8125rem;">Export training data (<span id="pm-collect-count">0</span>)</button>
+          </div>
+        </div>
+      </details>
+      <div id="ai-chart-status" class="notice-banner" style="display:none;font-size:0.8125rem;"></div>
+      <div id="chart-fallback-notice" class="notice-banner" style="display:none;"></div>
+
+      <div class="chart-table-wrap">
+        <table class="chart-table" id="size-chart-table">
+          <thead>
+            <tr>
+              <th style="width:110px;">Size (as in shop)</th>
+              <th>Chest (cm)</th>
+              <th>Waist (cm)</th>
+              <th>Shoulder (cm)</th>
+              <th>Sleeve (cm)</th>
+              <th>Length (cm)</th>
+              <th>Hem (cm)</th>
+            </tr>
+          </thead>
+          <tbody id="size-chart-body"><!-- rows are drawn by admin.js (renderChartRows) --></tbody>
+        </table>
+      </div>
+
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:0.8125rem;">
+        <button type="button" class="btn btn-ghost" id="chart-add-row-btn" style="border:1px solid var(--line);font-size:0.8125rem;">+ Add size</button>
+        <span class="muted">Quick sets:</span>
+        <button type="button" class="btn btn-ghost chart-preset-btn" data-sizes="S,M,L,XL" style="border:1px solid var(--line);font-size:0.75rem;">S–XL</button>
+        <button type="button" class="btn btn-ghost chart-preset-btn" data-sizes="XS,S,M,L,XL" style="border:1px solid var(--line);font-size:0.75rem;">XS–XL</button>
+        <button type="button" class="btn btn-ghost chart-preset-btn" data-sizes="S,M,L,XL,XXL" style="border:1px solid var(--line);font-size:0.75rem;">S–XXL</button>
+        <button type="button" class="btn btn-ghost chart-preset-btn" data-sizes="S,M,L,XL,XXL,3XL" style="border:1px solid var(--line);font-size:0.75rem;">S–3XL</button>
+        <button type="button" class="btn btn-ghost chart-preset-btn" data-sizes="XS,S-M,M-L,XL" style="border:1px solid var(--line);font-size:0.75rem;">XS, S-M, M-L, XL</button>
+      </div>
+      <div id="chart-fill-note" class="text-xs muted" style="display:none; margin-top:8px;"></div>
+
+      <div class="chart-definitions">
+        <strong>Measurement Definitions:</strong><br>
+        • <em>Chest / Waist / Hem:</em> FULL circumference around body in cm.<br>
+        • <em>Shoulder:</em> Seam-to-seam straight across back.<br>
+        • <em>Sleeve:</em> Shoulder point down outer arm to cuff (0 cm if short sleeve / sleeveless).<br>
+        • <em>Length:</em> Shoulder high point straight down to bottom hem.
+      </div>
+
+      <div id="chart-sanity-msg" class="notice-banner" style="display:none; margin-top:8px;"></div>
+      <div id="chart-validation-msg" class="error-banner" style="display:none;"></div>
+    </section>
+
+    <!-- CARD 5: Save & Preview -->
+    <section class="admin-card" id="card-save">
+      <div class="card-heading">
+        <span class="step-num">5</span>
+        <h2>Save</h2>
+        <span class="sub">Adds the garment to your wardrobe list</span>
+      </div>
+
+      <div class="actions-row">
+        <button type="button" class="btn btn-primary" id="save-garment-btn" style="font-size:0.9375rem;padding:10px 24px;">Save to My Wardrobe</button>
+        <a href="#" class="btn btn-ghost" id="try-on-link" target="_blank" style="display:none;border:1px solid var(--line);font-size:0.9375rem;padding:10px 20px;">Try It On ↗</a>
+      </div>
+
+      <div id="save-status-msg" style="display:none;"></div>
+    </section>
+
+    <!-- ADVANCED (rarely needed) -->
+    <details class="admin-card" id="card-advanced" style="margin-top:0;">
+      <summary style="cursor:pointer;font-weight:700;">Advanced (rarely needed)</summary>
+      <div style="margin-top:12px;display:flex;flex-direction:column;gap:14px;">
+        <div class="muted text-sm">Fitting points are detected automatically after Step 2. Open this only if the garment looks wrong in the dressing room.</div>
+    <!-- CARD 3: Fitting Anchors Canvas -->
+    <section class="admin-card" id="card-anchors" style="margin-top:10px;">
+      <div class="card-heading">
+        <span class="step-num">⚙</span>
+        <h2>Fitting points</h2>
+        <span class="sub" id="anchors-card-sub">Click points in order on the photo</span>
+      </div>
+
+      <div class="anchors-container">
+        <div class="anchors-toolbar">
+          <div class="anchor-prompt">
+            <span>Next Point:</span>
+            <span id="current-point-badge" class="current-point-pill">collarL</span>
+            <span id="point-instruction" class="text-sm muted" style="margin-left:6px;">Click on garment photo</span>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn btn-ghost" id="undo-anchor-btn" style="border:1px solid var(--line);font-size:0.8125rem;">Undo Last</button>
+            <button type="button" class="btn btn-ghost" id="reset-anchors-btn" style="border:1px solid var(--line);font-size:0.8125rem;">Reset All</button>
           </div>
         </div>
 
-        <!-- Worn Reference Image Section (Phase 4B) -->
-        <div id="template-ref-section" class="form-group" style="display:none; grid-column: span 2; margin-top:8px; padding:14px; background:var(--paper-1); border:1px solid var(--accent); border-radius:6px; flex-direction:column; gap:10px;">
-          <div style="display:flex; justify-content:space-between; align-items:flex-start;">
-            <div>
-              <label style="font-weight:700; color:var(--text); margin-bottom:2px; display:block;">Worn reference image (step A: garment on the mannequin)</label>
-              <span class="text-xs muted">Upload step A photo of the garment on standard mannequin. MediaPipe detects exact shoulder/hip/arm joints so manual anchors are not needed.</span>
+        <div class="anchor-canvas-wrap" id="anchor-canvas-wrap">
+          <canvas id="anchor-canvas" width="600" height="600"></canvas>
+        </div>
+
+        <div id="anchor-validation-msg" class="error-banner" style="display:none;"></div>
+      </div>
+    </section>
+
+
+        <details style="font-size:0.8125rem;">
+          <summary style="cursor:pointer;font-weight:600;">Old method: flat product photo instead of a worn photo</summary>
+          <div style="display:flex;flex-direction:column;gap:12px;margin-top:10px;">
+            <div style="display:flex;gap:10px;align-items:center;">
+              <input type="file" id="garment-file-input" accept="image/png,image/jpeg,image/webp" style="display:none;">
+              <button type="button" class="btn btn-ghost" id="select-image-btn" style="border:1px solid var(--line);">Upload flat garment photo</button>
+              <span id="file-name-label" class="muted text-sm">No photo chosen yet</span>
             </div>
-            <span class="badge" style="background:var(--accent);color:#fff;font-size:0.75rem;">Phase 4B</span>
-          </div>
-
-          <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
-            <input type="file" id="ref-image-input" accept="image/*" style="display:none;">
-            <button type="button" class="btn btn-ghost" id="select-ref-image-btn" style="border:1px solid var(--line);">Select Reference Image</button>
-            <span id="ref-file-name" class="text-xs muted">No reference image chosen</span>
-            <button type="button" class="btn btn-ghost text-xs" id="clear-ref-image-btn" style="display:none; color:var(--danger); border:1px solid var(--line);">Remove</button>
-          </div>
-
-          <!-- Phase 7: Cut garment directly from worn reference -->
-          <div id="cut-garment-section" style="margin-top:6px; padding:10px 12px; background:var(--paper-2); border:1px solid var(--line); border-radius:6px; display:flex; flex-direction:column; gap:8px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-              <button type="button" class="btn btn-primary" id="cut-garment-btn" style="font-size:0.8125rem; font-weight:600;">
-                ✂️ Cut garment from worn image (no ghost step)
-              </button>
-              <span class="badge" style="background:var(--accent); color:#fff; font-size:0.7rem;">Phase 7</span>
-            </div>
-            <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap;">
-              <div style="display:flex; align-items:center; gap:6px;">
-                <label for="cut-legs-select" class="text-xs" style="font-weight:600; white-space:nowrap;">Mannequin legs:</label>
-                <select id="cut-legs-select" class="form-select" style="font-size:0.8125rem; padding:3px 8px; width:auto;">
-                  <option value="black" selected>Black leggings</option>
-                  <option value="green">Green leggings</option>
-                </select>
-              </div>
-
-              <div style="display:flex; align-items:center; gap:6px;">
-                <label for="cut-neckline-select" class="text-xs" style="font-weight:600; white-space:nowrap;">Neckline:</label>
-                <select id="cut-neckline-select" class="form-select" style="font-size:0.8125rem; padding:3px 8px; width:auto;">
-                  <option value="closed" selected>Closed / High collar</option>
-                  <option value="crew">Crew / Round neck</option>
-                  <option value="openV">Open V-neck (top underneath shows)</option>
-                  <option value="collar">Shirt / Lapel collar</option>
-                </select>
-              </div>
-
-              <label style="display:flex; align-items:center; gap:6px; font-size:0.8125rem; cursor:pointer; user-select:none;">
-                <input type="checkbox" id="cut-garment-white" style="cursor:pointer;">
-                <span>Garment is white / very light</span>
-              </label>
-            </div>
-            <div id="cut-status-msg" style="display:none; font-size:0.8125rem;"></div>
-          </div>
-
-          <div id="auto-align-badge" style="display:none; padding:8px 12px; background:rgba(16, 185, 129, 0.12); border:1px solid rgba(16, 185, 129, 0.4); border-radius:6px; color:#10b981; font-weight:600; font-size:0.8125rem; align-items:center; gap:8px;">
-            <span>✓ Automatically aligned (cut from worn reference)</span>
-          </div>
-
-          <div id="ref-pose-status" style="display:none; font-size:0.8125rem;"></div>
-
-          <!-- Preview canvas with detected landmarks overlaid -->
-          <div id="ref-preview-wrap" style="display:none; flex-direction:column; gap:6px;">
-            <span class="text-xs muted" style="font-weight:600;">Detected Reference Pose Landmarks:</span>
-            <div style="max-width:100%; max-height:360px; border:1px solid var(--line); border-radius:6px; overflow:hidden; background:#111; display:flex; justify-content:center; align-items:center;">
-              <canvas id="ref-pose-canvas" style="max-width:100%; max-height:360px; object-fit:contain;"></canvas>
-            </div>
-          </div>
-
-          <!-- Align Garment to Reference Panel (Phase 4C) -->
+            <!-- Align Garment to Reference Panel (Phase 4C) -->
           <div id="ghost-align-panel" style="display:none; flex-direction:column; gap:12px; margin-top:8px; padding-top:12px; border-top:1px solid var(--line);">
             <div style="display:flex; justify-content:space-between; align-items:flex-start;">
               <div>
@@ -386,154 +565,28 @@
             </div>
             <span class="text-xs muted">💡 Click & drag canvas to move ghost garment. Use arrow keys for 1px nudges (Shift+arrows for 10px).</span>
           </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- CARD 3: Fitting Anchors Canvas -->
-    <section class="admin-card" id="card-anchors">
-      <div class="card-heading">
-        <span class="step-num">3</span>
-        <h2>Interactive Fitting Anchors</h2>
-        <span class="sub" id="anchors-card-sub">Click points in order on the photo</span>
-      </div>
-
-      <div class="anchors-container">
-        <div class="anchors-toolbar">
-          <div class="anchor-prompt">
-            <span>Next Point:</span>
-            <span id="current-point-badge" class="current-point-pill">collarL</span>
-            <span id="point-instruction" class="text-sm muted" style="margin-left:6px;">Click on garment photo</span>
-          </div>
-          <div style="display:flex;gap:8px;">
-            <button type="button" class="btn btn-ghost" id="undo-anchor-btn" style="border:1px solid var(--line);font-size:0.8125rem;">Undo Last</button>
-            <button type="button" class="btn btn-ghost" id="reset-anchors-btn" style="border:1px solid var(--line);font-size:0.8125rem;">Reset All</button>
+            <!-- Format Guidelines Box (from 3B) -->
+        <div class="guide-box">
+          <h4>Garment Image Format Guide</h4>
+          <p>For optimal virtual try-on drape and alignment, follow these criteria:</p>
+          <ul>
+            <li><strong>View:</strong> Direct FRONT view, flat-lay or ghost mannequin.</li>
+            <li><strong>Subject:</strong> Garment only (no person, model, or hanger visible).</li>
+            <li><strong>Sleeves:</strong> Hanging straight down close to body (10–15° angle, not spread wide).</li>
+            <li><strong>Symmetry:</strong> Left and right sides reasonably symmetric.</li>
+            <li><strong>Margin:</strong> Whole garment visible with a small border margin.</li>
+            <li><strong>Background:</strong> Transparent PNG (best) or uniform white/light grey.</li>
+            <li><strong>Resolution:</strong> High resolution (min 800px, ideally 1000px+).</li>
+            <li><strong>Lighting:</strong> Flat, even lighting with no harsh background cast shadows.</li>
+          </ul>
+          <div class="guide-bad">
+            <strong>Avoid:</strong> Sleeves spread like wings (causes cape-like distortion), folded hems, side angles, or model wearers.
           </div>
         </div>
-
-        <div class="anchor-canvas-wrap" id="anchor-canvas-wrap">
-          <canvas id="anchor-canvas" width="600" height="600"></canvas>
-        </div>
-
-        <div id="anchor-validation-msg" class="error-banner" style="display:none;"></div>
-      </div>
-    </section>
-
-    <!-- CARD 4: Size Chart Table -->
-    <section class="admin-card" id="card-chart">
-      <div class="card-heading">
-        <span class="step-num">4</span>
-        <h2>Size Chart (cm)</h2>
-        <span class="sub">Full circumferences & linear measurements</span>
-      </div>
-
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-        <span class="text-sm muted">Enter dimensions for S, M, L, XL in centimetres.</span>
-        <button type="button" class="btn btn-ghost" id="fill-default-chart-btn" style="border:1px solid var(--line);font-size:0.8125rem;">⚡ Fill Default Chart</button>
-      </div>
-
-      <details id="paste-chart-details" style="margin-bottom:12px; padding:8px 12px; background:var(--paper-2); border:1px solid var(--line); border-radius:6px;">
-        <summary style="cursor:pointer; font-size:0.8125rem; font-weight:600; color:var(--accent); user-select:none;">📋 Paste size chart from shop</summary>
-        <div style="margin-top:8px;">
-          <textarea id="paste-chart-input" rows="4" class="form-input" style="width:100%; font-family:var(--font-mono); font-size:0.78rem;" placeholder="Paste table (e.g. Size Chest Waist Shoulder Sleeve Length Hem&#10;M 96 80 40 60 62 96) or single size (e.g. Chest: 96, Waist: 80, Length: 62)"></textarea>
-          <div style="display:flex; align-items:center; gap:10px; margin-top:8px;">
-            <button type="button" class="btn btn-primary" id="apply-pasted-chart-btn" style="font-size:0.8125rem;">Parse &amp; Fill Chart</button>
-            <span id="paste-chart-status" class="text-xs muted"></span>
           </div>
-        </div>
-      </details>
-
-      <div id="chart-fallback-notice" class="notice-banner" style="display:none;"></div>
-
-      <div class="chart-table-wrap">
-        <table class="chart-table" id="size-chart-table">
-          <thead>
-            <tr>
-              <th style="width:70px;">Size</th>
-              <th>Chest (cm)</th>
-              <th>Waist (cm)</th>
-              <th>Shoulder (cm)</th>
-              <th>Sleeve (cm)</th>
-              <th>Length (cm)</th>
-              <th>Hem (cm)</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr data-size="S">
-              <td class="size-name-cell">S</td>
-              <td><input type="number" step="0.5" data-field="chest" placeholder="e.g. 92"></td>
-              <td><input type="number" step="0.5" data-field="waist" placeholder="e.g. 84"></td>
-              <td><input type="number" step="0.5" data-field="shoulder" placeholder="e.g. 39"></td>
-              <td><input type="number" step="0.5" data-field="sleeve" placeholder="e.g. 59"></td>
-              <td><input type="number" step="0.5" data-field="length" placeholder="e.g. 60"></td>
-              <td><input type="number" step="0.5" data-field="hem" placeholder="e.g. 92"></td>
-            </tr>
-            <tr data-size="M">
-              <td class="size-name-cell">M</td>
-              <td><input type="number" step="0.5" data-field="chest" placeholder="e.g. 98"></td>
-              <td><input type="number" step="0.5" data-field="waist" placeholder="e.g. 90"></td>
-              <td><input type="number" step="0.5" data-field="shoulder" placeholder="e.g. 40.5"></td>
-              <td><input type="number" step="0.5" data-field="sleeve" placeholder="e.g. 60"></td>
-              <td><input type="number" step="0.5" data-field="length" placeholder="e.g. 62"></td>
-              <td><input type="number" step="0.5" data-field="hem" placeholder="e.g. 98"></td>
-            </tr>
-            <tr data-size="L">
-              <td class="size-name-cell">L</td>
-              <td><input type="number" step="0.5" data-field="chest" placeholder="e.g. 104"></td>
-              <td><input type="number" step="0.5" data-field="waist" placeholder="e.g. 96"></td>
-              <td><input type="number" step="0.5" data-field="shoulder" placeholder="e.g. 42"></td>
-              <td><input type="number" step="0.5" data-field="sleeve" placeholder="e.g. 61"></td>
-              <td><input type="number" step="0.5" data-field="length" placeholder="e.g. 64"></td>
-              <td><input type="number" step="0.5" data-field="hem" placeholder="e.g. 104"></td>
-            </tr>
-            <tr data-size="XL">
-              <td class="size-name-cell">XL</td>
-              <td><input type="number" step="0.5" data-field="chest" placeholder="e.g. 110"></td>
-              <td><input type="number" step="0.5" data-field="waist" placeholder="e.g. 102"></td>
-              <td><input type="number" step="0.5" data-field="shoulder" placeholder="e.g. 43.5"></td>
-              <td><input type="number" step="0.5" data-field="sleeve" placeholder="e.g. 62"></td>
-              <td><input type="number" step="0.5" data-field="length" placeholder="e.g. 66"></td>
-              <td><input type="number" step="0.5" data-field="hem" placeholder="e.g. 110"></td>
-            </tr>
-          </tbody>
-        </table>
+        </details>
       </div>
-
-      <div id="chart-fill-note" class="text-xs muted" style="display:none; margin-top:8px;"></div>
-
-      <div class="chart-definitions">
-        <strong>Measurement Definitions:</strong><br>
-        • <em>Chest / Waist / Hem:</em> FULL circumference around body in cm.<br>
-        • <em>Shoulder:</em> Seam-to-seam straight across back.<br>
-        • <em>Sleeve:</em> Shoulder point down outer arm to cuff (0 cm if short sleeve / sleeveless).<br>
-        • <em>Length:</em> Shoulder high point straight down to bottom hem.
-      </div>
-
-      <div id="chart-sanity-msg" class="notice-banner" style="display:none; margin-top:8px;"></div>
-      <div id="chart-validation-msg" class="error-banner" style="display:none;"></div>
-    </section>
-
-    <!-- CARD 5: Save & Preview -->
-    <section class="admin-card" id="card-save">
-      <div class="card-heading">
-        <span class="step-num">5</span>
-        <h2>Save & Export</h2>
-        <span class="sub">Store locally or export files</span>
-      </div>
-
-      <div class="actions-row">
-        <button type="button" class="btn btn-primary" id="save-garment-btn" style="font-size:0.9375rem;padding:10px 24px;">Save to My Wardrobe</button>
-        <a href="#" class="btn btn-ghost" id="try-on-link" target="_blank" style="display:none;border:1px solid var(--line);font-size:0.9375rem;padding:10px 20px;">Try It On ↗</a>
-        <button type="button" class="btn btn-ghost" id="download-files-btn" style="display:none;border:1px solid var(--line);font-size:0.9375rem;padding:10px 20px;">Download Garment Files</button>
-      </div>
-
-      <div class="notice-banner">
-        <span>ℹ️</span>
-        <span>Saved only in this browser (IndexedDB). Download the files (<span class="font-mono">&lt;id&gt;.png</span> &amp; <span class="font-mono">&lt;id&gt;.json</span>) to permanently add them to the project repository.</span>
-      </div>
-
-      <div id="save-status-msg" style="display:none;"></div>
-    </section>
+    </details>
 
     <!-- Saved Custom Garments Management -->
     <section class="saved-section">
@@ -541,16 +594,12 @@
         <span>Your Custom Garments</span>
         <span id="saved-count-badge" class="badge" style="font-size:0.75rem;background:var(--paper-2);border:1px solid var(--line);padding:2px 8px;border-radius:999px;">0</span>
       </h3>
-      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0 12px;">
-        <button type="button" class="btn btn-primary" id="export-catalog-btn" style="font-size:0.8125rem;">⬇ Export all garments for publishing</button>
-        <span class="text-xs muted">Downloads <code>catalog-export.json</code>. Run <code>node tools/import-catalog.mjs catalog-export.json</code> so the garments become part of the website for everyone.</span>
-      </div>
       <div id="saved-garments-list" class="saved-grid">
         <!-- Rendered by JS -->
       </div>
     </section>
   </main>
 
-  <script type="module" src="js/pages/admin.js"></script>
+  <script type="module" src="js/pages/admin.js?v=20261225c"></script>
 </body>
 </html>

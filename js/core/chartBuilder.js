@@ -3,6 +3,8 @@
  * No DOM dependencies so it can be unit-tested directly in Node.
  */
 
+import { normalizeLabel, isSizeLabel, sortLabels, templateRowFor } from './sizeLabels.js';
+
 export const CHART_SIZES = ['S', 'M', 'L', 'XL'];
 export const CHART_FIELDS = ['chest', 'waist', 'shoulder', 'sleeve', 'length', 'hem'];
 
@@ -113,6 +115,12 @@ function mapHeaderToken(token) {
   return null;
 }
 
+/** The size label at the start of a line: "S", "S-M", "S / M", "3XL", "44" (what the shop printed). */
+function firstLabelOf(line) {
+  const m = /^\s*([A-Za-z0-9]+(?:\s*[-\/–]\s*[A-Za-z0-9]+)?)(?=[\s,;:\t]|$)/.exec(line);
+  return m ? m[1] : '';
+}
+
 /**
  * Parse a pasted size chart (multi-row table OR single-size "Chest: 96, Waist: 80" text).
  * If only one size is provided, derives the remaining sizes using templateSizes steps.
@@ -133,17 +141,16 @@ export function parseSizeChartText(text, templateSizes = null) {
 
   // Detect key-value format like "Chest: 96, Waist: 80" (no multi-row S/M/L/XL table)
   const hasColonPairs = /(chest|bust|waist|shoulder|sleeve|length|hem|hip)\s*[:=]\s*\d/i.test(text);
-  const sizeRowCount = lines.filter(l => /^(s|m|l|xl)\b/i.test(l)).length;
+  const sizeRowCount = lines.filter(l => isSizeLabel(firstLabelOf(l))).length;
 
   const parsed = {};
 
   if (hasColonPairs && sizeRowCount <= 1) {
     // Single-size key:value list
     let targetSize = 'M';
-    const sizeMatch = text.match(/\bsize\s*[:=]?\s*(xl|s|m|l)\b/i) || text.match(/^(xl|s|m|l)\b/im);
-    if (sizeMatch) {
-      targetSize = sizeMatch[1].toUpperCase();
-    }
+    const sizeMatch = text.match(/\bsize\s*[:=]?\s*([a-z0-9]+(?:\s*[-\/]\s*[a-z0-9]+)?)/i);
+    if (sizeMatch && isSizeLabel(sizeMatch[1])) targetSize = normalizeLabel(sizeMatch[1]);
+    else { const first = firstLabelOf(lines[0] || ''); if (isSizeLabel(first)) targetSize = normalizeLabel(first); }
 
     const row = {};
     const pairRegex = /([a-zA-Z]+)\s*[:=]\s*(\d+(?:\.\d+)?)/g;
@@ -164,20 +171,21 @@ export function parseSizeChartText(text, templateSizes = null) {
     let columns = null; // array of field names (excluding leading 'size')
 
     for (const line of lines) {
-      const tokens = line.split(/[\t,;]+|\s+/).map(t => t.trim()).filter(Boolean);
+      const labelText = firstLabelOf(line);
+      const tokens = (isSizeLabel(labelText) ? [labelText, ...line.slice(line.indexOf(labelText) + labelText.length).split(/[\t,;]+|\s+/)] : line.split(/[\t,;]+|\s+/)).map(t => t.trim()).filter(Boolean);
       if (tokens.length === 0) continue;
 
       // Check if this line is a header row
       const mappedHeaders = tokens.map(mapHeaderToken);
       const recognizedFields = mappedHeaders.filter(f => f && f !== 'size');
-      if (recognizedFields.length >= 2 && !/^(s|m|l|xl)$/i.test(tokens[0])) {
+      if (recognizedFields.length >= 2 && !isSizeLabel(tokens[0])) {
         columns = mappedHeaders.filter(f => f !== 'size');
         continue;
       }
 
-      // Check if line starts with a size label S, M, L, XL
-      const firstUpper = tokens[0].toUpperCase();
-      if (!CHART_SIZES.includes(firstUpper)) continue;
+      // Check if the line starts with a size label as printed by the shop: S, M-L, XXL, 3XL, 44 ...
+      if (!isSizeLabel(tokens[0])) continue;
+      const firstUpper = normalizeLabel(tokens[0]);
 
       const nums = tokens.slice(1).map(t => parseFloat(t.replace(/[^\d.]/g, ''))).filter(n => !isNaN(n));
       if (nums.length === 0) continue;
@@ -196,13 +204,13 @@ export function parseSizeChartText(text, templateSizes = null) {
 
   const parsedSizes = Object.keys(parsed);
   if (parsedSizes.length === 0) {
-    throw new Error('Could not parse any S–XL rows. Include size labels (S, M, L, XL) or "Chest: 96, Waist: 80".');
+    throw new Error('Could not parse any size rows. Start each row with its size label (S, M-L, XL, 3XL ...) or "Chest: 96, Waist: 80".');
   }
 
   // Fill missing fields within parsed rows from templateSizes if available
   if (templateSizes) {
     for (const s of parsedSizes) {
-      const baseRow = templateSizes[s] || templateSizes.M || {};
+      const baseRow = templateRowFor(templateSizes, s, parsedSizes.indexOf(s), parsedSizes.length);
       for (const f of CHART_FIELDS) {
         if (parsed[s][f] === undefined && baseRow[f] !== undefined) {
           parsed[s][f] = baseRow[f];
@@ -211,17 +219,17 @@ export function parseSizeChartText(text, templateSizes = null) {
     }
   }
 
-  // Derive missing sizes (e.g. when only 1 size was pasted) using template step
+  // Derive missing sizes when only ONE size was pasted: the usual S, M, L, XL around it using template steps.
   let derived = false;
-  if (parsedSizes.length < CHART_SIZES.length && templateSizes) {
+  if (parsedSizes.length === 1 && templateSizes) {
     derived = true;
-    const refSize = parsed.M ? 'M' : parsedSizes[0];
+    const refSize = parsedSizes[0];
     const refParsed = parsed[refSize];
-    const refBase = templateSizes[refSize] || {};
+    const refBase = templateRowFor(templateSizes, refSize, 0, 1);
 
     for (const s of CHART_SIZES) {
       if (parsed[s]) continue;
-      const targetBase = templateSizes[s] || {};
+      const targetBase = templateRowFor(templateSizes, s, 0, 1);
       const row = {};
       for (const f of CHART_FIELDS) {
         const refVal = refParsed[f];
@@ -237,5 +245,5 @@ export function parseSizeChartText(text, templateSizes = null) {
     }
   }
 
-  return { sizes: parsed, parsedCount: parsedSizes.length, derived };
+  return { sizes: parsed, parsedCount: parsedSizes.length, derived, order: sortLabels(Object.keys(parsed)) };
 }

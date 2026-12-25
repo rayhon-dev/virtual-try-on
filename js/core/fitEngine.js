@@ -11,7 +11,9 @@
 //   garment = one item from garments.json (has .category, .stretch, .designFit, .sizes)
 //   rules   = the whole fitRules.json object
 
-/** Size order for sorting and "one size up/down" logic. */
+import { orderedSizeNames } from './sizeLabels.js';
+
+/** Size order for the plain letter sizes (kept for callers; garments use garment.sizeOrder / orderedSizeNames). */
 export const SIZE_ORDER = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];
 
 /** Fit preferences from tightest to loosest. */
@@ -247,10 +249,9 @@ export function evaluateSize(body, garment, sizeName, preference, rules) {
 // Step 4: compare all sizes and recommend
 // ---------------------------------------------------------------------------
 
-/** Garment size names sorted S, M, L, XL ... */
+/** Garment size names from smallest to largest, as the shop labels them (garment.sizeOrder when saved, else sorted by label). */
 export function getSizeNames(garment) {
-  const index = (s) => (SIZE_ORDER.includes(s) ? SIZE_ORDER.indexOf(s) : 99);
-  return Object.keys(garment.sizes).sort((a, b) => index(a) - index(b));
+  return orderedSizeNames(garment.sizes, garment.sizeOrder);
 }
 
 /** Hint when the garment's design fit differs from the user's preference. */
