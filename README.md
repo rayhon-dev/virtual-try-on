@@ -97,6 +97,7 @@ js/core/sizeLabels.js     size labels (S/M/L, numeric) helpers
 js/core/photoMeasure.js   A4 detection, straightening, garment mask, measuring points (pure pixel code)
 js/core/cameraGuide.js    live-camera checks (sheet size, tilt, cut-off) and auto-capture counter
 js/core/chartBuilder.js   size chart tables from measured/known values
+js/core/trainingData.js   saves photo + corrected points as training data (IndexedDB), JSON export
 js/core/storage.js        body measurements (fields, validation, localStorage)
 js/core/data.js           JSON loading
 js/ui/catalogPanel.js     catalog helpers
@@ -119,10 +120,10 @@ measurements → localStorage `fitcheck.body.v1`. Everything stays in the curren
 
 ## Tests
 
-Node (no install needed): `for f in photoMeasure cameraGuide garmentAI sizeLabels chartBuilder; do node tests/$f.test.mjs; done`
+Node (no install needed): `for f in photoMeasure cameraGuide garmentAI sizeLabels chartBuilder trainingData; do node tests/$f.test.mjs; done`
 
-- `tests/photoMeasure.test.mjs` (14 cases, synthetic photo with known geometry), `cameraGuide`, `garmentAI`,
-  `sizeLabels`, `chartBuilder`.
+- `tests/photoMeasure.test.mjs` (17 cases, synthetic photo with known geometry), `cameraGuide`, `garmentAI`,
+  `sizeLabels`, `chartBuilder`, `trainingData`.
 - `tests/fitEngine.test.html`: 32 fit engine cases (also runnable with Node via `runAll`).
 - `tests/photoCheck.test.html`: photo validation.
 - `tests/tryon-grid.html`: **visual test grid**. It renders every test avatar (7 body types in
@@ -153,11 +154,20 @@ Tested on 6 real garments (T-shirt, blazer, puffer jacket, hoodie, cardigan, swe
 - With correctly placed points the geometry itself is accurate to 1-2 cm, so the remaining error is automatic point
   placement. The rules were tuned on only 6 garments: expect larger automatic errors on new types.
 - **To remove the manual step** a keypoint model must be trained on labelled flat-lay garment photos (rough estimate: 200-300
-  photos for a usable prototype, 500-1000 for reliable 1-2 cm). Next step: save every admin-corrected garment as training data.
+  photos for a usable prototype, 500-1000 for reliable 1-2 cm). Every garment confirmed in the admin is kept as training data (photo + suggested and corrected points, this browser only,
+  see "Training data" below).
 - Best photo: sheet about 25-35% of the picture, camera straight above (tilt under 3%), contrasting floor, sheet not
   touching the garment. Puffy garments add parallax error. A hood is cut off (garment type Hoodie) because it does not
   decide the fit. Tried and rejected: Gemini placing the points (unstable between photos). Similar systems in the
   literature report about 1-3% error under controlled conditions.
+
+## Training data (for a future automatic point finder)
+
+In the admin, "Use these measurements in the chart" also keeps the straightened photo and the measuring points (what the
+program suggested and what the admin corrected them to, plus how far each point was moved) in this browser's IndexedDB
+(`vto-training`). The checkbox next to the button turns it off. Nothing is sent anywhere. "Export training data (N)"
+downloads everything as one JSON file (`fitcheck-keypoints-v1`) to train a keypoint model later. Back it up from time
+to time: clearing the browser data deletes it. Only keep garments whose points are correct.
 
 ## 3D experiment (not part of the app)
 
