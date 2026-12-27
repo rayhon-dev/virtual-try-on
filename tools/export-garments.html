@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Export garments saved in this browser (old storage)</title>
+  <style>body{font:16px system-ui;max-width:640px;margin:40px auto;padding:0 16px}button{font:inherit;padding:8px 16px}</style>
+</head>
+<body>
+  <h1>Export garments saved in this browser</h1>
+  <p>Before the backend, garments were stored inside the browser (IndexedDB <code>vto-garments</code>). This page saves
+     those to <code>catalog-export.json</code>, which <code>python manage.py import_catalog</code> loads into the database.
+     It only reads the old browser storage, never the server.</p>
+  <button id="go">Download catalog-export.json</button>
+  <p id="msg"></p>
+  <script type="module">
+    // Reads the old store directly (the app itself no longer uses IndexedDB for garments).
+    function readAll() {
+      return new Promise((resolve, reject) => {
+        const open = indexedDB.open('vto-garments');
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const db = open.result;
+          if (!db.objectStoreNames.contains('garments')) { db.close(); resolve([]); return; }
+          const req = db.transaction('garments', 'readonly').objectStore('garments').getAll();
+          req.onsuccess = () => { db.close(); resolve(req.result || []); };
+          req.onerror = () => { db.close(); reject(req.error); };
+        };
+      });
+    }
+    const toDataUrl = (blob) => new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(blob);
+    });
+
+    document.getElementById('go').addEventListener('click', async () => {
+      const msg = document.getElementById('msg');
+      try {
+        const garments = [];
+        for (const rec of await readAll()) {
+          const { imageBlob, image, isCustom, updatedAt, ...meta } = rec;
+          garments.push({ ...meta, imageDataUrl: imageBlob ? await toDataUrl(imageBlob) : null });
+        }
+        const file = new Blob([JSON.stringify({ garments }, null, 2)], { type: 'application/json' });
+        const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: 'catalog-export.json' });
+        a.click();
+        URL.revokeObjectURL(a.href);
+        msg.textContent = `Done: ${garments.length} garment(s) exported.`;
+      } catch (err) {
+        msg.textContent = `Failed: ${err.message}`;
+      }
+    });
+  </script>
+</body>
+</html>

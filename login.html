@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Log in — FitCheck</title>
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/pages.css">
+  <style>
+    .auth-wrap { max-width: 380px; margin: 8vh auto; padding: 0 16px; }
+    .auth-wrap h1 { margin: 0 0 4px; }
+    .auth-tabs { display: flex; gap: 8px; margin: 16px 0; }
+    .auth-tabs button { flex: 1; }
+    .auth-tabs button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+    .auth-field { display: block; margin-bottom: 12px; }
+    .auth-field span { display: block; font-size: 0.8125rem; margin-bottom: 4px; }
+    .auth-field input { width: 100%; box-sizing: border-box; padding: 9px 10px; font: inherit; border: 1px solid var(--line, #ccc); border-radius: 8px; }
+    #auth-error { color: #991B1B; min-height: 1.4em; font-size: 0.875rem; }
+  </style>
+</head>
+<body>
+  <main class="auth-wrap card">
+    <h1><b>Fit</b>Check</h1>
+    <p class="muted">Log in to keep your avatar and measurements in your profile.</p>
+
+    <div class="auth-tabs" role="group" aria-label="Log in or register">
+      <button type="button" class="btn btn-ghost" id="tab-login" aria-pressed="true">Log in</button>
+      <button type="button" class="btn btn-ghost" id="tab-register" aria-pressed="false">Register</button>
+    </div>
+
+    <form id="auth-form" novalidate>
+      <label class="auth-field"><span>Username</span>
+        <input id="auth-username" name="username" autocomplete="username" required maxlength="30">
+      </label>
+      <label class="auth-field"><span>Password</span>
+        <input id="auth-password" name="password" type="password" autocomplete="current-password" required>
+      </label>
+      <p id="auth-error" role="alert"></p>
+      <button type="submit" class="btn btn-primary" id="auth-submit" style="width:100%;">Log in</button>
+    </form>
+    <p style="margin-top:16px;"><a href="dressing.html">Continue without an account</a> (demo models only)</p>
+  </main>
+  <script type="module" src="js/pages/login.js"></script>
+</body>
+</html>

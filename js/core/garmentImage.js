@@ -400,6 +400,108 @@ export function isSkinTone(r, g, b) {
   return h <= 33 && sat >= 0.17;
 }
 
+/** Colours [r,g,b] of the opaque pixels of a box that pass `keep(r,g,b)` (every `step`-th pixel). */
+export function sampleColors(rgba, alpha, w, h, box, keep = () => true, step = 2) {
+  const out = [];
+  const x0 = Math.max(0, Math.floor(box.x0)), x1 = Math.min(w - 1, Math.ceil(box.x1));
+  const y0 = Math.max(0, Math.floor(box.y0)), y1 = Math.min(h - 1, Math.ceil(box.y1));
+  for (let y = y0; y <= y1; y += step) {
+    for (let x = x0; x <= x1; x += step) {
+      const p = y * w + x;
+      if (alpha && alpha[p] < 128) continue;
+      const r = rgba[p * 4], g = rgba[p * 4 + 1], b = rgba[p * 4 + 2];
+      if (keep(r, g, b)) out.push([r, g, b]);
+    }
+  }
+  return out;
+}
+
+/** Per-channel median of a list of colours, or null when there are too few samples to trust. */
+export function medianOfColors(colors, minCount = 8) {
+  if (!colors || colors.length < minCount) return null;
+  return [0, 1, 2].map((i) => { const v = colors.map((c) => c[i]).sort((a, b) => a - b); return v[v.length >> 1]; });
+}
+
+// Colour tint independent of brightness: (r-b, g-b) divided by luminance. The same skin gives the same value in light and shade.
+const tint = (r, g, b) => { const l = Math.max(40, 0.299 * r + 0.587 * g + 0.114 * b); return [(r - b) / l, (g - b) / l]; };
+// Measured on pink knitwear (ribbing in shade included) and the same person's face, neck and hands:
+//   g-b / luminance: the garment stays <= ~0.06 even in shade, skin is 0.08-0.30  -> a reliable axis
+//   r-b / luminance: the garment rises to ~0.29 in shade (saturation grows in shadow), skin 0.23-0.75 -> overlaps, weak axis
+// so distances count g-b strongly and r-b weakly.
+const TINT_WEIGHT = [0.35, 2.5];
+const SKIN_BIAS = 1.2;   // skin when its distance is below SKIN_BIAS x the garment distance (the cuff steps that follow remove small leftovers)
+const tintDist = (a, b) => Math.hypot((a[0] - b[0]) * TINT_WEIGHT[0], (a[1] - b[1]) * TINT_WEIGHT[1]);
+
+/**
+ * Pale pink / peach / beige knitwear has the same HUE as skin, so isSkinTone() alone would erase collar ribbing and cuffs.
+ * Returns a test (r,g,b) => true when the pixel is nearer to the person's SKIN tint than to the GARMENT's own tint.
+ * skinRefs: colours sampled from the face / hands; garmentRef: colour sampled from the middle of the chest.
+ */
+export function makeSkinCloserThanGarment(skinRefs, garmentRef) {
+  const gt = tint(garmentRef[0], garmentRef[1], garmentRef[2]);
+  // skinRefs[0] (the face) is trusted. The other samples (finger landmarks often land on the cuff!) are used only when
+  // they look like the first one and not like the garment, otherwise garment colour would pollute the skin references.
+  const first = tint(skinRefs[0][0], skinRefs[0][1], skinRefs[0][2]);
+  const skinTints = [first, ...skinRefs.slice(1).map((c) => tint(c[0], c[1], c[2])).filter((t) => tintDist(t, first) < tintDist(t, gt))];
+  return (r, g, b) => {
+    const t = tint(r, g, b);
+    const dGarment = tintDist(t, gt);
+    const dSkin = Math.min(...skinTints.map((s) => tintDist(t, s)));
+    return dSkin < SKIN_BIAS * dGarment;
+  };
+}
+
+/** Colour direction independent of brightness: (r, g, b) / luminance. A shaded pink stays pink, a green or brown fringe does not. */
+const chroma = (r, g, b) => { const l = Math.max(1, 0.299 * r + 0.587 * g + 0.114 * b); return [r / l, g / l, b / l]; };
+
+/**
+ * Peel boundary pixels whose COLOUR DIRECTION differs from the garment's (the green-grey line left by the mannequin's
+ * leggings under a hem, a brown bit of hair/skin on a collar). Shade only changes brightness, so it is not touched.
+ * Repeats `radius` times, boundary only. Not meaningful for very dark garments (colour of black is noise): skipped there.
+ */
+export function peelOffColourRim(alpha, rgba, w, h, garmentRGB, radius = 3, maxDist = 0.13) {
+  if (0.299 * garmentRGB[0] + 0.587 * garmentRGB[1] + 0.114 * garmentRGB[2] < 70) return 0;
+  const gc = chroma(...garmentRGB);
+  const gSat = (garmentRGB[0] - garmentRGB[2]) / Math.max(1, 0.299 * garmentRGB[0] + 0.587 * garmentRGB[1] + 0.114 * garmentRGB[2]);
+  let removed = 0;
+  for (let pass = 0; pass < radius; pass++) {
+    const kill = [];
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const p = y * w + x;
+      if (!alpha[p]) continue;
+      if (alpha[p - 1] && alpha[p + 1] && alpha[p - w] && alpha[p + w]) continue;   // not on the boundary
+      const r = rgba[p * 4], g = rgba[p * 4 + 1], b = rgba[p * 4 + 2];
+      const c = chroma(r, g, b);
+      // a coloured garment mixed with studio grey (anti-aliased edge) turns paler: much less saturated than the garment itself
+      const sat = (r - b) / Math.max(1, 0.299 * r + 0.587 * g + 0.114 * b);
+      if (Math.hypot(c[0] - gc[0], c[1] - gc[1], c[2] - gc[2]) > maxDist || (gSat > 0.1 && sat < 0.7 * gSat)) kill.push(p);
+    }
+    if (!kill.length) break;
+    for (const p of kill) alpha[p] = 0;
+    removed += kill.length;
+  }
+  return removed;
+}
+
+/**
+ * Smooth the outline by REMOVING bumps only: an opaque pixel is dropped when fewer than `minShare` of the pixels in its
+ * (2*radius+1)^2 window are opaque. Straight edges (50 %) stay; 1-2 px teeth sticking out (the mask's staircase) go.
+ * Nothing is ever added, so no background can come back.
+ */
+export function smoothOutline(alpha, w, h, radius = 2, minShare = 0.4) {
+  const kill = [];
+  const total = (2 * radius + 1) ** 2;
+  for (let y = radius; y < h - radius; y++) for (let x = radius; x < w - radius; x++) {
+    const p = y * w + x;
+    if (!alpha[p]) continue;
+    let n = 0;
+    for (let dy = -radius; dy <= radius; dy++) for (let dx = -radius; dx <= radius; dx++) if (alpha[p + dy * w + dx]) n++;
+    if (n < minShare * total) kill.push(p);
+  }
+  for (const p of kill) alpha[p] = 0;
+  return kill.length;
+}
+
 const dist3 = (r, g, b, c) => Math.hypot(r - c[0], g - c[1], b - c[2]);
 
 /**
@@ -408,7 +510,7 @@ const dist3 = (r, g, b, c) => Math.hypot(r - c[0], g - c[1], b - c[2]);
  * A pixel goes only if it has a SKIN hue AND differs clearly from the garment's own colour,
  * so a beige / camel sleeve is not eaten.
  */
-export function removeCuffSkin(alpha, rgba, w, h, segs, garmentRGB, minDist = 55) {
+export function removeCuffSkin(alpha, rgba, w, h, segs, garmentRGB, minDist = 55, isSkinLike = null, clipStart = false) {
   let removed = 0;
   for (const [A, B, rad] of segs) {
     const x0 = Math.max(0, Math.floor(Math.min(A.x, B.x) - rad)), x1 = Math.min(w - 1, Math.ceil(Math.max(A.x, B.x) + rad));
@@ -417,12 +519,16 @@ export function removeCuffSkin(alpha, rgba, w, h, segs, garmentRGB, minDist = 55
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       const p = y * w + x;
       if (!alpha[p]) continue;
-      const t = Math.max(0, Math.min(1, ((x - A.x) * dx + (y - A.y) * dy) / L2));
+      const u = ((x - A.x) * dx + (y - A.y) * dy) / L2;
+      if (clipStart && u < 0) continue;   // not beyond the start point: the capsule's round end would reach up into the sleeve
+      const t = Math.max(0, Math.min(1, u));
       if (Math.hypot(x - (A.x + t * dx), y - (A.y + t * dy)) > rad) continue;
       const r = rgba[p * 4], g = rgba[p * 4 + 1], b = rgba[p * 4 + 2];
       const lum = 0.299 * r + 0.587 * g + 0.114 * b;
       const skinHue = lum > 55 && isSkinTone(r, g, b);
-      if (skinHue && dist3(r, g, b, garmentRGB) > minDist) { alpha[p] = 0; removed++; }
+      // isSkinLike (optional): a garment that is itself skin-coloured (pink, beige) has shaded parts that pass the hue test and
+      // look "far from the median"; they must also be closer to the real skin than to the garment before they are removed.
+      if (skinHue && dist3(r, g, b, garmentRGB) > minDist && (!isSkinLike || isSkinLike(r, g, b))) { alpha[p] = 0; removed++; }
     }
   }
   return removed;

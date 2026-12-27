@@ -30,6 +30,7 @@
           <span class="logo-tagline">Virtual try-on &amp; size advisor</span>
         </span>
       </a>
+      <nav id="auth-bar" style="margin-left:auto;display:flex;gap:8px;align-items:center;" aria-label="Account"></nav>
     </header>
 
     <div class="dressing-body">
@@ -64,6 +65,32 @@
 
             <!-- STATE 1: Upload -->
             <div id="flow-upload" class="flow-state">
+              <!-- Guest: no account, no own avatar (demo models below stay available) -->
+              <div id="upload-guest-block" class="manual-avatar">
+                <p><strong>Want to try clothes on yourself?</strong></p>
+                <p class="text-sm muted">Log in or register to make your own model. Without an account you can use the demo models below.</p>
+                <a class="btn btn-primary" id="guest-login-link" href="login.html?next=%2Fdressing.html" style="display:block;text-align:center;">Log in / Register</a>
+              </div>
+
+              <!-- Logged in, image AI is off: the user makes the avatar by hand in the Gemini app and uploads it ready -->
+              <div id="upload-manual-block" class="manual-avatar" hidden>
+                <ol class="manual-steps">
+                  <li>
+                    <strong>Copy the prompt</strong>
+                    <button type="button" class="btn btn-ghost" id="copy-prompt-btn" style="margin-left:8px">Copy prompt</button>
+                    <span class="text-sm muted" id="copy-prompt-status" role="status"></span>
+                    <textarea id="avatar-prompt-text" class="text-input" rows="3" readonly aria-label="Avatar prompt" style="margin-top:6px;font-size:0.75rem"></textarea>
+                  </li>
+                  <li><strong>Open the Gemini app</strong>, attach <em>one</em> full-length photo of yourself (head to feet, fitted clothes, facing the camera), paste the prompt and send. Save the picture it makes. <span class="muted">Your own photo goes only to Gemini, never to this site.</span></li>
+                  <li>
+                    <strong>Upload the picture Gemini made</strong>
+                    <input type="file" id="manual-avatar-input" accept="image/png, image/jpeg, image/webp, .png, .jpg, .jpeg, .webp" class="file-input" style="margin-top:6px">
+                    <button type="button" class="btn btn-primary" id="manual-avatar-btn" style="width:100%;margin-top:8px">Set my avatar</button>
+                  </li>
+                </ol>
+              </div>
+
+              <div id="upload-photo-block" hidden>
               <div class="field">
                 <label class="field-label" for="photo-input">Upload your full-length photo</label>
                 <input type="file" id="photo-input" accept="image/png, image/jpeg, image/webp, .png, .jpg, .jpeg, .webp" class="file-input">
@@ -107,13 +134,14 @@
                 <button type="button" class="btn btn-primary" id="start-avatar-btn">Create Avatar (with AI)</button>
                 <button type="button" class="btn btn-ghost" id="use-photo-direct-btn" style="border:1px solid var(--border-color);font-size:0.82rem">Use original photo (no AI)</button>
               </div>
+              </div><!-- /upload-photo-block -->
 
               <div class="demo-models">
                 <p class="demo-models-title">…or try with a demo model</p>
                 <div id="demo-models-list" class="demo-models-list"><!-- filled from data/demoAvatars.json --></div>
               </div>
 
-              <p class="privacy-note">Your photo is sent to Google Gemini to create your avatar and is stored only on this device. You can delete it any time.</p>
+              <p class="privacy-note" id="upload-privacy-note">Your photo is sent to Google Gemini to create your avatar and is stored only on this device. You can delete it any time.</p>
             </div>
 
             <!-- STATE 2: Working / Processing -->
@@ -255,6 +283,7 @@
     </footer>
   </div>
 
-  <script type="module" src="js/pages/dressing.js"></script>
+  <script type="module" src="js/core/authBar.js"></script>
+  <script type="module" src="js/pages/dressing.js?v=20261228b"></script>
 </body>
 </html>

@@ -137,3 +137,8 @@ export function loadBody() {
     return null;
   }
 }
+
+/** Forget the saved body (another account logged in on this browser, or the user deleted everything). */
+export function clearBody() {
+  try { localStorage.removeItem(STORAGE_KEY); } catch { /* storage disabled: nothing to clear */ }
+}

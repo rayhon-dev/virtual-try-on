@@ -1,7 +1,9 @@
-import { generateAvatar, loadGeminiApiKey } from '../core/avatarGen.js';
+import { generateAvatar, loadGeminiApiKey, PROMPT as AVATAR_PROMPT } from '../core/avatarGen.js';
+import { getMe } from '../core/api.js';
+import { getProfile, patchProfile, uploadAvatar, deleteServerAvatar, fetchAvatarDataUrl, bodyFromProfile, cacheOwnerChanged } from '../core/profileStore.js';
 import { checkPhoto } from '../core/photoCheck.js';
 import { validateGeminiOutput } from '../core/geminiValidate.js';
-import { loadBody as loadStoredBody, saveBody, MEASUREMENT_FIELDS, getFieldLabel, validateMeasurements, DEFAULT_MEASUREMENTS, GENDERS } from '../core/storage.js';
+import { loadBody as loadStoredBody, saveBody, clearBody, MEASUREMENT_FIELDS, getFieldLabel, validateMeasurements, DEFAULT_MEASUREMENTS, GENDERS } from '../core/storage.js';
 import { recommendSize, evaluateSize, getSizeNames, violationOf } from '../core/fitEngine.js';
 import { defaultSizeKey } from '../core/sizeLabels.js';
 
@@ -10,7 +12,7 @@ const refSizeOf = (g) => defaultSizeKey(g?.sizes, g?.sizeOrder, g?.refSize);
 import { loadFitRules } from '../core/data.js';
 import { isEstimated } from '../ui/catalogPanel.js';
 import { cleanGarmentImage } from '../core/garmentImage.js';
-import { listCustomGarments } from '../core/garmentStore.js';
+import { listCustomGarments } from '../core/garmentCatalog.js';
 import { mlsWarp, hasFlippedTriangles } from '../core/mlsWarp.js';
 import { checkAnchors } from '../core/anchorCheck.js';
 import { sleeveFlare, sleeveFlareFromEdgePoints, sleeveTipY, neckCentre, hemY, silhouetteHalfWidthCm } from '../core/fitMetrics.js';
@@ -69,6 +71,8 @@ function computeVisualEase(zone) {
 // --- State Management ---
 const state = {
   db: null,
+  me: { authenticated: false, features: {} }, // who is logged in (GET /api/me/)
+  avatarIsMine: false, // the avatar on screen is the logged-in user's own (profile), not a demo model
   avatar: null, // { image, originalImage, landmarks, pxPerCm, pxPerCmOld, heightPx, imageHeightPx, imageWidthPx, shoulderCm, bodyOutline, version }
   poseLandmarker: null,
   garments: [],
@@ -341,13 +345,9 @@ async function runGridMode() {
     }
     state.bodyOverride = { gender, measurements: m };
 
-    // Garments: catalog + this browser's custom garments (same merge as the normal page)
-    let catalog = [];
-    try { catalog = (await (await fetch('data/garments.json')).json()).garments || []; } catch (_) {}
-    let custom = [];
-    try { custom = await listCustomGarments(); } catch (_) {}
-    const ids = new Set(custom.map((g) => g.id));
-    const all = [...custom, ...catalog.filter((g) => !ids.has(g.id))];
+    // Garments: the backend catalogue
+    let all = [];
+    try { all = await listCustomGarments(); } catch (_) {}
 
     // Avatar
     const src = q.get('avatar') || 'current';
@@ -408,6 +408,9 @@ async function init() {
   // Try loading Gemini API key from local-config (dynamic import, never expose the key)
   state.apiKeyLoaded = await loadGeminiApiKey();
 
+  // Who is logged in? Decides what the "Your Model" card offers and loads the profile avatar + measurements.
+  await syncWithAccount();
+
   // Show dev section if ?dev=1
   if (DEV_MODE) {
     const devEl = document.getElementById('flow-dev');
@@ -459,31 +462,13 @@ async function init() {
     console.warn('Could not load fit rules:', err);
   }
 
-  let catalogGarments = [];
+  // The garment catalogue lives on the backend (same list for every user).
   try {
-    const response = await fetch('data/garments.json');
-    if (response.ok) {
-      const data = await response.json();
-      catalogGarments = data.garments || [];
-    }
-  } catch (e) {
-    console.warn('Could not load garments catalog:', e);
-  }
-
-  // Load custom garments from IndexedDB (Step 3E)
-  let customGarments = [];
-  try {
-    customGarments = await listCustomGarments();
+    state.allGarments = await listCustomGarments();
   } catch (err) {
-    console.warn('Could not load custom garments from IndexedDB:', err);
+    console.warn('Could not load the garment catalogue:', err);
+    state.allGarments = [];
   }
-
-  // Merge: custom garments override catalog items with same id (custom wins)
-  const customMap = new Map(customGarments.map(g => [g.id, g]));
-  state.allGarments = [
-    ...customGarments,
-    ...catalogGarments.filter(g => !customMap.has(g.id))
-  ];
 
   // Only garments that have image AND anchors (women's and men's both stay visible)
   state.garments = state.allGarments.filter(g => !g.hidden && g.image && g.anchors);
@@ -568,6 +553,12 @@ function setupEventListeners() {
   // Start avatar creation (main flow)
   const startBtn = document.getElementById('start-avatar-btn');
   if (startBtn) startBtn.addEventListener('click', handleStartAvatarFlow);
+
+  // Logged-in user, image AI off: copy the prompt, then upload the avatar made by hand in the Gemini app
+  const copyPromptBtn = document.getElementById('copy-prompt-btn');
+  if (copyPromptBtn) copyPromptBtn.addEventListener('click', handleCopyPrompt);
+  const manualAvatarBtn = document.getElementById('manual-avatar-btn');
+  if (manualAvatarBtn) manualAvatarBtn.addEventListener('click', handleManualAvatarUpload);
 
   // Use photo direct (no AI / skip Gemini)
   const useDirectBtn = document.getElementById('use-photo-direct-btn');
@@ -1202,7 +1193,8 @@ function buildMeasurementsForm() {
 
   const body = loadBody();
   const genderSel = document.getElementById('gender-select');
-  const gender = (state.estimateFromPhoto && genderSel && genderSel.dataset.touched) ? genderSel.value
+  // The user's own choice in the select wins (also when editing saved measurements); otherwise the saved body, else female.
+  const gender = (genderSel && genderSel.dataset.touched) ? genderSel.value
     : (body ? body.gender : 'female');
   let measurements = body ? body.measurements : DEFAULT_MEASUREMENTS[gender];
 
@@ -1315,6 +1307,8 @@ function handleSaveMeasurements() {
 
   // Save
   saveBody({ gender, measurements });
+  syncMeasurementsToProfile(gender, measurements);
+  if (genderSelect) delete genderSelect.dataset.touched; // saved: the saved body is the truth again
 
   // Cross-check: photo-derived shoulder width vs entered shoulder
   let crossCheckWarning = null;
@@ -1705,11 +1699,13 @@ async function processAndStoreAvatar(dataUrl, customHeight = 175, extraData = {}
     imageHeightPx: img.height,
     imageWidthPx: img.width,
     shoulderCm,
-    validation: extraData.validation || null
+    validation: extraData.validation || null,
+    serverUrl: extraData.serverUrl || null // set when this picture is the one saved in the user's profile
   };
 
   await saveAvatarToDb(newAvatar);
   state.avatar = newAvatar;
+  state.avatarIsMine = !!extraData.mine; // demo models, test avatars and local photos are never synced to the profile
 
   updateAvatarUI();
   await renderStage();
@@ -1984,11 +1980,140 @@ function handleAvatarError(err) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Account: profile avatar + measurements live on the server; IndexedDB / localStorage are only a cache of them.
+// ---------------------------------------------------------------------------
+
+/** Called once at start: who is logged in, which upload options to show, and (if logged in) restore the profile. */
+async function syncWithAccount() {
+  try { state.me = await getMe(); } catch (_) { /* server unreachable: behave as a guest */ }
+  state.me.features = state.me.features || {};
+  const username = state.me.authenticated ? state.me.username : null;
+
+  // A cache made by another account (or a guest) on this browser must not show up under this one.
+  if (cacheOwnerChanged(username)) {
+    try { await deleteAvatarFromDb(); } catch (_) {}
+    clearBody();
+  }
+  applyUploadMode();
+  if (!state.me.authenticated) return;
+
+  let profile;
+  try { profile = await getProfile(); } catch (err) { console.warn('Could not load the profile:', err); return; }
+  const body = bodyFromProfile(profile);
+  if (body) saveBody(body);
+
+  const cached = await getAvatarFromDb();
+  if (!profile.avatar) {
+    if (cached?.serverUrl) await deleteAvatarFromDb(); // it was deleted from the profile elsewhere
+    return;
+  }
+  if (cached && cached.serverUrl === profile.avatar.url) { state.avatarIsMine = true; return; }
+  try {
+    const dataUrl = await fetchAvatarDataUrl(profile.avatar.url);
+    await processAndStoreAvatar(dataUrl, body?.measurements.height, { mine: true, serverUrl: profile.avatar.url });
+    state.estimateFromPhoto = false; // a restored avatar is not a fresh photo: no "estimated" banner
+  } catch (err) {
+    console.warn('Could not restore the profile avatar:', err);
+  }
+}
+
+/** Shows the right block of the upload state: guest / manual (image AI off) / photo + AI. */
+function applyUploadMode() {
+  const guest = !state.me.authenticated;
+  const aiOn = !!state.me.features.avatarAi;
+  const show = (id, visible) => { const el = document.getElementById(id); if (el) el.hidden = !visible; };
+  show('upload-guest-block', guest);
+  show('upload-manual-block', !guest && !aiOn);
+  show('upload-photo-block', !guest && aiOn);
+  const note = document.getElementById('upload-privacy-note');
+  if (note) {
+    note.hidden = guest;
+    if (!guest && !aiOn) note.textContent = 'Your own photo never reaches this site. Only the avatar picture you upload is saved in your profile (private to you); you can delete it any time.';
+  }
+  const prompt = document.getElementById('avatar-prompt-text');
+  if (prompt) prompt.value = AVATAR_PROMPT;
+  const link = document.getElementById('guest-login-link');
+  if (link) link.href = `login.html?next=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+}
+
+async function handleCopyPrompt() {
+  const status = document.getElementById('copy-prompt-status');
+  try {
+    await navigator.clipboard.writeText(AVATAR_PROMPT);
+    if (status) status.textContent = 'Copied.';
+  } catch (_) {
+    const box = document.getElementById('avatar-prompt-text');   // clipboard blocked: select the text so Ctrl+C works
+    if (box) { box.focus(); box.select(); }
+    if (status) status.textContent = 'Press Ctrl+C to copy the selected text.';
+  }
+}
+
+/** The user uploads the avatar picture made in the Gemini app: check it here, then keep it in the profile. */
+async function handleManualAvatarUpload() {
+  const input = document.getElementById('manual-avatar-input');
+  const btn = document.getElementById('manual-avatar-btn');
+  if (!state.me.authenticated) return showMessage('Please log in first.', true);
+  const file = input?.files?.[0];
+  if (!file) return showMessage('Please choose the avatar picture first.', true);
+  if (file.type && !file.type.match(/^image\/(jpeg|png|webp)$/)) return showMessage('Please choose a JPG, PNG or WebP picture.', true);
+  if (file.size > 10 * 1024 * 1024) return showMessage('The picture is too large (max 10 MB).', true);
+
+  if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+  showFlowState('working');
+  setWorkingText('Step 1/3: Checking the picture (pose, framing)…');
+  try {
+    const dataUrl = await downscaleImage(await fileToDataUrl(file), 1600);
+    const check = await checkPhoto(await loadImage(dataUrl), await getPoseLandmarker());
+    if (!check.ok) {
+      showFlowState('upload');
+      showMessage('❌ ' + check.errors.join('<br>'), true);
+      return;
+    }
+    setWorkingText('Step 2/3: Detecting body landmarks & scale…');
+    await processAndStoreAvatar(dataUrl, undefined, { mine: true });
+
+    setWorkingText('Step 3/3: Saving to your profile…');
+    const blob = await (await fetch(dataUrl)).blob();
+    let profile;
+    try {
+      profile = await uploadAvatar(blob);
+    } catch (err) {                       // not saved on the server: do not keep a local-only "profile" avatar
+      await deleteAvatarFromDb();
+      state.avatar = null;
+      state.avatarIsMine = false;
+      throw err;
+    }
+    state.avatar.serverUrl = profile.avatar.url;
+    await saveAvatarToDb(state.avatar);
+    if (input) input.value = '';
+    state.estimateFromPhoto = true;      // new picture = maybe new proportions: ask for (estimated) measurements again
+    showFlowState('measurements');
+  } catch (err) {
+    showFlowState('upload');
+    handleAvatarError(err);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Set my avatar'; }
+  }
+}
+
+/** Saves the measurements form to the profile (only when the avatar on screen is the user's own). Failure is shown, not fatal. */
+function syncMeasurementsToProfile(gender, measurements) {
+  if (!state.me.authenticated || !state.avatarIsMine) return;
+  const payload = {};
+  for (const field of MEASUREMENT_FIELDS) payload[field.key] = measurements[field.key] ?? null; // an emptied optional field is removed
+  patchProfile({ gender, measurements: payload }).catch((err) => {
+    showMessage(`Saved on this device, but not in your profile: ${err.message}`, true);
+  });
+}
+
 // Delete current avatar and landmarks from IndexedDB and reset to template avatar
 async function handleDeleteAvatar() {
   if (!confirm('Delete your avatar and start fresh?')) return;
   try {
+    if (state.me.authenticated && state.avatarIsMine) await deleteServerAvatar(); // the picture in the profile goes too
     await deleteAvatarFromDb();
+    state.avatarIsMine = false;
     state.avatar = null;
     state.wornItems = [];
     updateWornItemsUI();

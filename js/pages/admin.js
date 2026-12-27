@@ -4,21 +4,20 @@
  * default size chart filling, validation, IndexedDB storage, and file downloads.
  */
 
-import { cleanGarmentImage, hasTransparentBackground, magicEraseRegion, medianGarmentColor, removeCuffSkin, isSkinTone, closeThinSlits, defringeEdges } from '../core/garmentImage.js';
+import { cleanGarmentImage, hasTransparentBackground, magicEraseRegion, medianGarmentColor, removeCuffSkin, isSkinTone, closeThinSlits, defringeEdges, peelOffColourRim, smoothOutline, sampleColors, medianOfColors, makeSkinCloserThanGarment } from '../core/garmentImage.js?v=20261228j';
 import { buildChart, checkChartSanity, parseSizeChartText } from '../core/chartBuilder.js';
 import { checkAnchors } from '../core/anchorCheck.js';
-import { analyzeGarmentPhoto, readSizeChartImage, chartFromExtraction, completeWithTemplate, chartPlausibility, chartFromKnownSize, bodyChestsFromSizeNumbers, chartFromBodyChests, FIT_EASE_CM, buildDressingPrompt, chooseSuitColor, detectSuitColor, suitClashes, setGeminiProgressHandler } from '../core/garmentAI.js';
+import { analyzeGarmentPhoto, readSizeChartImage, chartFromExtraction, completeWithTemplate, chartPlausibility, chartFromKnownSize, bodyChestsFromSizeNumbers, chartFromBodyChests, FIT_EASE_CM, buildDressingPrompt, chooseSuitColor, detectSuitColor, suitClashes, setGeminiProgressHandler } from '../core/garmentAI.js?v=20261228e';
 import { buildSample, saveSample, countSamples, exportSamples } from '../core/trainingData.js';
 import { findA4Corners, rectify, garmentMask, suggestPoints, measurementsFromPoints, chestHemWarning, sleeveWarning, shoulderWarning } from '../core/photoMeasure.js';
 import { analyzeSheet, makeSteadyCounter } from '../core/cameraGuide.js';
 import { normalizeLabel, isSizeLabel, sortLabels, orderedSizeNames, templateRowFor } from '../core/sizeLabels.js';
-import { loadGeminiApiKey } from '../core/avatarGen.js';
 import {
   listCustomGarments,
   saveCustomGarment,
   deleteCustomGarment,
   getCustomGarment
-} from '../core/garmentStore.js';
+} from '../core/garmentCatalog.js';
 import { FilesetResolver, PoseLandmarker } from '../../lib/mediapipe/vision_bundle.mjs';
 
 // --- State ---
@@ -32,7 +31,6 @@ const state = {
   defaultCharts: null,     // Loaded from data/defaultCharts.json ("templates")
   chartModifiers: null,    // Loaded from data/defaultCharts.json ("_modifiers")
   chartDirty: false,       // True once admin edits chart manually or pastes/loads existing chart
-  catalogGarments: [],     // Existing catalog garments for ID uniqueness
   savedCustoms: [],        // Custom garments from IndexedDB
   canvasScale: 1.0,        // Display scale factor (canvas px / image px)
   isEditingExisting: false, // Flag if editing an existing custom garment
@@ -87,7 +85,6 @@ function getExpectedAnchorKeys() {
 // --- Initialization ---
 document.addEventListener('DOMContentLoaded', async () => {
   await loadDefaultCharts();
-  await loadCatalogGarments();
   await refreshSavedList();
   setupUIEventListeners();
   setupAnchorCanvas();
@@ -108,19 +105,6 @@ async function loadDefaultCharts() {
   }
 }
 
-// Load catalog garments for ID collision check
-async function loadCatalogGarments() {
-  try {
-    const res = await fetch('data/garments.json');
-    if (res.ok) {
-      const data = await res.json();
-      state.catalogGarments = data.garments || [];
-    }
-  } catch (err) {
-    console.warn('Could not load garments.json:', err);
-  }
-}
-
 // Refresh saved custom garments list
 
 async function refreshSavedList() {
@@ -138,7 +122,7 @@ async function refreshSavedList() {
   if (!container) return;
 
   if (state.savedCustoms.length === 0) {
-    container.innerHTML = `<p class="muted text-sm" style="grid-column:1/-1;">No custom garments saved in this browser yet.</p>`;
+    container.innerHTML = `<p class="muted text-sm" style="grid-column:1/-1;">No garments in the catalogue yet.</p>`;
     return;
   }
 
@@ -168,8 +152,12 @@ async function refreshSavedList() {
 
     card.querySelector('.edit-btn').addEventListener('click', () => loadGarmentIntoForm(item));
     card.querySelector('.del-btn').addEventListener('click', async () => {
-      if (confirm(`Delete "${item.name}" from your wardrobe?`)) {
-        await deleteCustomGarment(item.id);
+      if (confirm(`Delete "${item.name}" from the catalogue for everybody?`)) {
+        try {
+          await deleteCustomGarment(item.id);
+        } catch (err) {
+          alert(`Could not delete: ${err.message}`);
+        }
         await refreshSavedList();
       }
     });
@@ -1206,6 +1194,31 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
 
   const ankleY = (p27 && p28) ? Math.min(p27.y, p28.y) : (p27 ? p27.y : (p28 ? p28.y : H + 100));
 
+  // Skin test used below: the hue rule alone (isSkinTone) cannot tell pale pink / peach / beige knitwear from skin and
+  // would erase the collar ribbing and cuffs. When the garment's own colour looks like skin, a pixel only counts as skin
+  // if its tint is nearer to THIS person's skin (face + hands) than to the garment's colour (chest centre).
+  const hueSkin = (r, g, b) => (r > b + 14) && (0.299 * r + 0.587 * g + 0.114 * b > 60) && !(r > 215 && g > 215 && b > 215) && isSkinTone(r, g, b);
+  let skinCloser = null;   // null: the hue test alone is enough (blue, black, green ... garments)
+  {
+    const midX = (p11 && p12) ? (p11.x + p12.x) / 2 : W / 2;
+    const hipY = (p23 && p24) ? (p23.y + p24.y) / 2 : shoulderY + 0.4 * H;
+    const half = Math.max(10, 0.2 * shoulderSpan);
+    const chest = medianOfColors(sampleColors(data, alpha, W, H,
+      { x0: midX - half, x1: midX + half, y0: shoulderY + 7 * pxPerCm, y1: shoulderY + 0.45 * (hipY - shoulderY) }));
+    if (chest && hueSkin(chest[0], chest[1], chest[2])) {
+      const faceC = p0 ? { x: p0.x, y: p0.y } : { x: earMidX, y: earMidY + radiusY * 0.4 };
+      const fr = Math.max(6, earDist * 0.3);
+      const raw = (box) => sampleColors(data, null, W, H, box, hueSkin);   // the head was cut out of `alpha`, so read the raw photo
+      const face = medianOfColors(raw({ x0: faceC.x - fr, x1: faceC.x + fr, y0: faceC.y - fr, y1: faceC.y + fr }));
+      const hr = Math.max(5, 1.2 * pxPerCm);
+      const hands = [p17, p18, p19, p20, p21, p22].filter(Boolean)
+        .map((p) => medianOfColors(sampleColors(data, alpha, W, H, { x0: p.x - hr, x1: p.x + hr, y0: p.y - hr, y1: p.y + hr }, hueSkin), 6))
+        .filter(Boolean);
+      const refs = [face, ...hands].filter(Boolean);
+      if (refs.length) skinCloser = makeSkinCloserThanGarment(refs, chest);
+    }
+  }
+
   // Short-sleeve / sleeveless garments: the mannequin's bare arm (shoulder -> elbow -> wrist) is
   // visible below the sleeve, so search for skin along the WHOLE arm, not only around the hands.
   // Long sleeves keep the old behaviour (a skin-coloured fabric on the sleeve stays safe).
@@ -1225,6 +1238,15 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
   };
   const inArmAt = (x, y) => armSegs.some(([A, B]) => distToSeg(x, y, A, B) <= armRadius);
 
+  // Skin-coloured garment (pale pink / beige knit): the wrist disc also covers the lower sleeve and cuff, whose shaded folds are
+  // as pale and warm as a hand, so the colour test cannot always tell them apart. A sleeve ends at the wrist, the hand starts
+  // there: more than 1 cm ABOVE the wrist (along the forearm) is sleeve, never hand.
+  const cuffAbove = (x, y, wr, el) => {
+    if (!skinCloser || !wr || !el) return false;
+    const l = Math.hypot(wr.x - el.x, wr.y - el.y) || 1;
+    return ((x - wr.x) * (wr.x - el.x) + (y - wr.y) * (wr.y - el.y)) / l < -1.0 * pxPerCm;
+  };
+
   for (let y = 0; y < H; y++) {
     const rowOffset = y * W;
     const inNeckY = (y >= chinY && y <= neckBottomY);
@@ -1237,12 +1259,12 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
       let inHand = false;
       for (let i = 0; i < handLeftCenters.length; i++) {
         const h = handLeftCenters[i];
-        if (Math.hypot(x - h.x, y - h.y) <= h.r) { inHand = true; break; }
+        if (Math.hypot(x - h.x, y - h.y) <= h.r && !cuffAbove(x, y, p15, p13)) { inHand = true; break; }
       }
       if (!inHand) {
         for (let i = 0; i < handRightCenters.length; i++) {
           const h = handRightCenters[i];
-          if (Math.hypot(x - h.x, y - h.y) <= h.r) { inHand = true; break; }
+          if (Math.hypot(x - h.x, y - h.y) <= h.r && !cuffAbove(x, y, p16, p14)) { inHand = true; break; }
         }
       }
 
@@ -1254,7 +1276,7 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
         const notNearWhite = !(r > 215 && g > 215 && b > 215);
         // by HUE (see isSkinTone): pale skin edges are removed, cream/ivory garment parts (plackets, ribbing, cuffs) stay
-        const isSkin = (r > b + 14) && (lum > 60) && notNearWhite && isSkinTone(r, g, b);
+        const isSkin = (r > b + 14) && (lum > 60) && notNearWhite && isSkinTone(r, g, b) && (!skinCloser || skinCloser(r, g, b));
         if (isSkin) {
           alpha[idx] = 0;
         }
@@ -1412,9 +1434,12 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
       const tip = f.length
         ? { x: wr.x + (f.reduce((a, q) => a + q.x, 0) / f.length - wr.x) * 1.5, y: wr.y + (f.reduce((a, q) => a + q.y, 0) / f.length - wr.y) * 1.5 }
         : { x: wr.x + ux * 9 * pxPerCm, y: wr.y + uy * 9 * pxPerCm };
-      cuffSegs.push([{ x: wr.x - ux * 10 * pxPerCm, y: wr.y - uy * 10 * pxPerCm }, tip, Math.max(16, 4.8 * pxPerCm)]);
+      // Normally the last 10 cm of the forearm (a bare wrist can show below a short cuff). A skin-coloured garment: the sleeve
+      // ends at the wrist, so start 1 cm above it, otherwise the shaded cuff is mistaken for skin (see cuffAbove in step 2c).
+      const back = skinCloser ? 1 : 10;
+      cuffSegs.push([{ x: wr.x - ux * back * pxPerCm, y: wr.y - uy * back * pxPerCm }, tip, Math.max(16, 4.8 * pxPerCm)]);
     }
-    removeCuffSkin(alpha, data, W, H, cuffSegs, garmentRGB);
+    removeCuffSkin(alpha, data, W, H, cuffSegs, garmentRGB, 55, skinCloser, !!skinCloser);
 
     // Beyond the cuff, whatever differs strongly from the colour of the cuff itself is the hand (any skin tone, shadows,
     // highlights, nails), not the garment. The reference is the sleeve end just above the wrist (it includes a cream cuff
@@ -1442,7 +1467,7 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
           const k = y * W + x;
           if (!alpha[k] || !inBox(x, y, 1.5, 14, 5)) continue;
           const i = k * 4;
-          if (Math.hypot(data[i] - ref[0], data[i + 1] - ref[1], data[i + 2] - ref[2]) > 95) alpha[k] = 0;
+          if (Math.hypot(data[i] - ref[0], data[i + 1] - ref[1], data[i + 2] - ref[2]) > 95 && (!skinCloser || skinCloser(data[i], data[i + 1], data[i + 2]))) alpha[k] = 0;
         }
       }
     }
@@ -1471,6 +1496,15 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
         }
         // Check if coat skirt actually exists near the wrist x-range at yBot
         if (xEdgeBot === null || Math.abs(xEdgeBot - mRefX) < Math.abs(wr.x - mRefX) * 0.55) continue;
+        // A real coat skirt is a wide solid band. A thin run (a few cm: finger / hand leftovers that were not removed) is not a
+        // skirt: "repairing" around it would cut the outer half off the cuff (seen on a knit sweater with long cuffs).
+        let skirtRun = 0;
+        for (let step = Math.abs(xEdgeBot - mRefX); step >= 0; step--) {
+          const x = Math.round(mRefX + dir * step);
+          if (x < 0 || x >= W || alpha[yBot * W + x] <= 40) break;
+          skirtRun++;
+        }
+        if (skirtRun < 7 * pxPerCm) continue;
 
         // Below the cuff [yTop .. yBot]:
         // 1) Erase any leftover hand/finger pixels outside xEdgeBot
@@ -1592,6 +1626,7 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
     if (a[i] > 0) totalArea++;
   }
   const minAreaThreshold = Math.round(totalArea * 0.005);
+  const tinyAreaThreshold = Math.round(totalArea * 0.012);   // smaller than this is debris (e.g. a fingertip at the hip), anywhere
 
   const tMinX = Math.min(
     p11 ? p11.x : W * 0.2,
@@ -1649,7 +1684,7 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
         }
       }
 
-      if (!overlapsTorso && tail < minAreaThreshold) {
+      if ((!overlapsTorso && tail < minAreaThreshold) || tail < tinyAreaThreshold) {
         for (let i = 0; i < tail; i++) {
           a[queue[i]] = 0;
         }
@@ -1717,13 +1752,45 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
     // >= ~15 and interior parts (buttons, zips) are far from the outside, so both stay. Not for white garments.
     if (!garmentIsWhite) {
       const RIM = 5;
+      // "Light" is relative to the garment: on a black T-shirt the grey background seen through the slit between arm and
+      // body is only ~85-145 bright, far below the fixed 150 that suits mid-tone garments.
+      const gm = medianGarmentColor(data, a, W, H);
+      const gLum = 0.299 * gm[0] + 0.587 * gm[1] + 0.114 * gm[2];
+      const rimLumMin = Math.max(70, Math.min(150, gLum * 1.5 + 35));
+
+      // Black / charcoal garments are colourless. The shaded edge of a bare arm that touches the body is dark brown (red
+      // above blue), too dark for the skin test above, and it hides the thin light slit behind it from the rim clean-up
+      // (the slit is then more than RIM px from the outside). Remove that warm dark fringe first, so the slit is reached.
+      if (Math.max(gm[0], gm[1], gm[2]) - Math.min(gm[0], gm[1], gm[2]) < 10 && gLum < 70) {
+        const FRINGE = 10;
+        const toClear = [];
+        for (let y = 0; y < H; y++) {
+          for (let x = 0; x < W; x++) {
+            const k = y * W + x;
+            if (a[k] === 0) continue;
+            const r = data[k * 4], g = data[k * 4 + 1], b = data[k * 4 + 2];
+            if (r - b < 10 || r < g || 0.299 * r + 0.587 * g + 0.114 * b > 110) continue;
+            let nearOut = false;
+            for (let dy = -FRINGE; dy <= FRINGE && !nearOut; dy++) {
+              const yy = y + dy;
+              if (yy < 0 || yy >= H) continue;
+              for (let dx = -FRINGE; dx <= FRINGE; dx++) {
+                const xx = x + dx;
+                if (xx >= 0 && xx < W && outside[yy * W + xx]) { nearOut = true; break; }
+              }
+            }
+            if (nearOut) toClear.push(k);
+          }
+        }
+        for (const k of toClear) { a[k] = 0; outside[k] = 1; }
+      }
       for (let y = RIM; y < H - RIM; y++) {
         for (let x = RIM; x < W - RIM; x++) {
           const k = y * W + x;
           if (a[k] === 0) continue;
           const r = data[k * 4], g = data[k * 4 + 1], b = data[k * 4 + 2];
           const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-          if (lum < 150 || Math.max(r, g, b) - Math.min(r, g, b) >= 14) continue;
+          if (lum < rimLumMin || Math.max(r, g, b) - Math.min(r, g, b) >= 14) continue;
           let nearOut = false;
           for (let dy = -RIM; dy <= RIM && !nearOut; dy++) for (let dx = -RIM; dx <= RIM; dx++) { if (outside[(y + dy) * W + x + dx]) { nearOut = true; break; } }
           if (nearOut) a[k] = 0;
@@ -1739,6 +1806,10 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
 
   // 2c. Automatic: peel the light background "teeth" off the outer edge (not for white garments).
   if (!garmentIsWhite) defringeEdges(a, data, W, H, medianGarmentColor(data, a, W, H));
+
+  // 2d. Automatic: off-colour rim (green-grey line under a hem, brown bit on a collar) and the mask's staircase teeth.
+  if (!garmentIsWhite) peelOffColourRim(a, data, W, H, medianGarmentColor(data, a, W, H));
+  smoothOutline(a, W, H);
 
   // 3. Defringe: along alpha boundary, if pixel was adjacent to a removed near-white pixel, desaturate/darken slightly
   for (let y = 1; y < H - 1; y++) {
@@ -1772,6 +1843,7 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
 
   // 4. Soft edge: 1px feather (simple 3x3 box blur on alpha only along the boundary)
   const feathered = new Uint8Array(a);
+  const colourSrc = new Uint8ClampedArray(data);   // untouched copy: edge pixels are recoloured from their solid neighbours
   for (let y = 1; y < H - 1; y++) {
     const rowOffset = y * W;
     for (let x = 1; x < W - 1; x++) {
@@ -1792,6 +1864,15 @@ async function cutGarmentFromWornImage(refImg, options = {}) {
           }
         }
         feathered[idx] = Math.round(sum / 9);
+        // The feathered pixel keeps the colour of whatever the photo had there: studio grey, or the mannequin's green leggings
+        // under a hem. Give it the average colour of the solid garment pixels next to it, so the soft edge has no coloured line.
+        let sr = 0, sg = 0, sb = 0, sn = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const q = (y + dy) * W + (x + dx);
+          if (a[q] >= 200) { sr += colourSrc[q * 4]; sg += colourSrc[q * 4 + 1]; sb += colourSrc[q * 4 + 2]; sn++; }
+        }
+        if (sn > 0) { data[idx * 4] = Math.round(sr / sn); data[idx * 4 + 1] = Math.round(sg / sn); data[idx * 4 + 2] = Math.round(sb / sn); }
+        else if (a[idx] === 0) feathered[idx] = 0;   // a faint pixel with no solid garment next to it is only background colour
       }
     }
   }
@@ -2809,9 +2890,9 @@ function aiSetChart(sizes, order, chartType, note) {
   validateSizeChart();
 }
 
-async function aiFillChartFromImage(apiKey) {
+async function aiFillChartFromImage() {
   const tpl = aiTemplateSizes();
-  const ext = await readSizeChartImage({ apiKey, imageBase64: await aiFileToBase64(aiState.chart, 1800), mimeType: 'image/jpeg' });
+  const ext = await readSizeChartImage({ imageBase64: await aiFileToBase64(aiState.chart, 1800), mimeType: 'image/jpeg' });
   const numeric = bodyChestsFromSizeNumbers(ext);
   if (numeric) {
     const fit = document.getElementById('garment-design-fit')?.value || 'regular';
@@ -2850,16 +2931,14 @@ function checkTorsoValue() {
 async function aiAnalyzeWorn(file) {
   const run = ++aiState.runId;
   try {
-    const apiKey = await loadGeminiApiKey();
-    if (!apiKey) { aiStatus('AI auto-fill is off: no Gemini key in js/local-config.js. Fill the fields by hand.', 'error'); return; }
     aiStatus('AI is reading the garment (a few seconds)...');
-    const a = await analyzeGarmentPhoto({ apiKey, imageBase64: await aiFileToBase64(file), mimeType: 'image/jpeg', enums: aiEnums(), worn: true });
+    const a = await analyzeGarmentPhoto({ imageBase64: await aiFileToBase64(file), mimeType: 'image/jpeg', enums: aiEnums(), worn: true });
     if (run !== aiState.runId) return; // a newer photo was chosen meanwhile
     aiState.fields = a.fields;
     aiApplyFields(a);
     let chartInfo = '';
     if (aiState.chart) {
-      chartInfo = await aiFillChartFromImage(apiKey);
+      chartInfo = await aiFillChartFromImage();
     } else {
       handleFillDefaultChart();
       chartInfo = 'Size chart: template estimate ("Estimated"). In Card 4 you can read a shop chart screenshot or type one real size to improve it.';
@@ -2873,7 +2952,7 @@ async function aiAnalyzeWorn(file) {
     aiStatus('AI filled the categories. Yellow-outlined fields were uncertain: please check them.', 'success');
   } catch (err) {
     console.error('AI analyze failed:', err);
-    aiStatus(`AI auto-fill failed: ${err.message}. Fill the fields by hand.`, 'error');
+    aiStatus(`AI auto-fill failed: ${String(err.message).replace(/\.$/, "")}. Fill the fields by hand.`, 'error');
   }
 }
 
@@ -2912,10 +2991,8 @@ function detectSuitFromImage(img) {
 async function aiPickMannequinFromProduct(file) {
   const noteEl = document.getElementById('mannequin-pick-note');
   try {
-    const apiKey = await loadGeminiApiKey();
-    if (!apiKey) throw new Error('No Gemini key in js/local-config.js');
     if (noteEl) noteEl.textContent = 'AI is looking at the product photo...';
-    const a = await analyzeGarmentPhoto({ apiKey, imageBase64: await aiFileToBase64(file), mimeType: 'image/jpeg', enums: aiEnums(), worn: false });
+    const a = await analyzeGarmentPhoto({ imageBase64: await aiFileToBase64(file), mimeType: 'image/jpeg', enums: aiEnums(), worn: false });
     const suit = chooseSuitColor(a.fields.colorHex);
     const gender = a.fields.gender === 'male' ? 'male' : 'female';
     document.getElementById('mannequin-gender').value = gender;
@@ -3261,10 +3338,8 @@ function initAiAutofill() {
     document.getElementById('ai-chart-name').textContent = aiState.chart ? (aiState.chart.name || 'pasted image') : '';
     if (!aiState.chart) return;
     try {
-      const apiKey = await loadGeminiApiKey();
-      if (!apiKey) throw new Error('No Gemini key in js/local-config.js');
       aiStatus('Reading the size chart screenshot...', 'notice', 'ai-chart-status');
-      const info = await aiFillChartFromImage(apiKey);
+      const info = await aiFillChartFromImage();
       aiStatus(info, 'success', 'ai-chart-status');
     } catch (err) {
       console.error('Chart read failed:', err);
@@ -3687,21 +3762,12 @@ async function handleSaveGarment() {
     return;
   }
 
-  // ID uniqueness check against catalog garments
-  const catalogConflict = state.catalogGarments.find(g => g.id === id);
-  if (catalogConflict) {
-    statusEl.className = 'error-banner';
-    statusEl.textContent = `ID "${id}" collides with a standard catalog item. Please choose a different ID.`;
-    statusEl.style.display = 'flex';
-    return;
-  }
-
   // Never overwrite another saved garment silently (a new garment named "Jacket" once replaced an
   // older garment that had the same auto-generated ID). Opening a garment with Edit is allowed to save over itself.
   if (state.editingId !== id) {
     let existing = null;
     try { existing = await getCustomGarment(id); } catch (_) {}
-    if (existing && !confirm(`A garment with ID "${id}" ("${existing.name}") is already saved in this browser.\nSaving will REPLACE it.\n\nReplace it? (Cancel, then change the name or the Slug ID.)`)) {
+    if (existing && !confirm(`A garment with ID "${id}" ("${existing.name}") is already in the catalogue.\nSaving will REPLACE it.\n\nReplace it? (Cancel, then change the name or the Slug ID.)`)) {
       statusEl.className = 'error-banner';
       statusEl.textContent = `Not saved: ID "${id}" already exists. Change the garment name or the Slug ID.`;
       statusEl.style.display = 'flex';
@@ -3852,7 +3918,7 @@ async function handleSaveGarment() {
     await saveCustomGarment(garmentData, blobToSave);
 
     statusEl.className = 'success-banner';
-    statusEl.textContent = `✓ "${name}" successfully saved to your wardrobe!`;
+    statusEl.textContent = `✓ "${name}" saved to the catalogue (visible to everybody)!`;
     statusEl.style.display = 'flex';
 
     // Show Try On link

@@ -14,6 +14,7 @@
  */
 
 import { normalizeLabel, isSizeLabel, sortLabels, templateRowFor } from './sizeLabels.js';
+import { api } from './api.js';
 
 export const MEASURE_FIELDS = ['chest', 'waist', 'shoulder', 'sleeve', 'length', 'hem'];
 const GARMENT_FIELDS = ['category', 'type', 'gender', 'designFit', 'sleeveType', 'sleeveStyle', 'lengthStyle', 'neckline'];
@@ -371,7 +372,8 @@ export function buildDressingPrompt(opts = {}) {
 
 // Tried in order, first that answers wins. Lite models answer in ~3 s; the full Flash models take 20-40 s (they "think").
 const GEMINI_MODELS = ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite', 'gemini-flash-latest'];
-const API = 'https://generativelanguage.googleapis.com/v1beta/models/';
+// The browser never talks to Google and never sees the key: it asks our server (garments/ai_views.py), which adds the key.
+const PROXY = '/api/ai/gemini/';
 
 function enumSchema(values, description) {
   return { type: 'STRING', enum: values, description };
@@ -436,7 +438,7 @@ let progressHandler = null;
 /** Optional callback (message) -> void, so the page can say "model busy, trying the next one" instead of silence. */
 export function setGeminiProgressHandler(fn) { progressHandler = fn; }
 
-async function callGemini({ apiKey, parts, schema, signal }) {
+async function callGemini({ parts, schema, signal }) {
   let lastErr = null;
   // Four rounds over the models with a growing pause (3, 6, 9 s): a 503 spike usually clears within ~20 s.
   const queue = [...GEMINI_MODELS, ...GEMINI_MODELS, ...GEMINI_MODELS, ...GEMINI_MODELS];
@@ -449,24 +451,26 @@ async function callGemini({ apiKey, parts, schema, signal }) {
     }
     else if (i > 0) progressHandler?.(`Model busy, trying ${model}...`);
     try {
-      const res = await fetch(`${API}${model}:generateContent`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts }],
-          generationConfig: { temperature: 0, maxOutputTokens: 4096, responseMimeType: 'application/json', responseSchema: schema },
-        }),
-        signal: signal || AbortSignal.timeout(20000), // a busy model can hang: give up after 20 s and try the next one
-      });
-      if (res.status === 404) { lastErr = new Error(`Model ${model} not available`); continue; }
-      if (!res.ok) throw new Error(`Gemini ${res.status}: ${(await res.text()).slice(0, 200).replace(apiKey, '***')}`);
-      const data = await res.json();
+      let data;
+      try {
+        data = await api(PROXY, { method: 'POST', body: { model, parts, schema }, signal: signal || AbortSignal.timeout(30000) }); // a busy model can hang: give up and try the next one
+      } catch (e) {
+        // The server reports Google's trouble as "Gemini 503: ..."; its own refusals (not staff, no key, throttled) carry plain text.
+        if (e.status === 404 && /^Gemini 404/.test(e.message)) throw new Error(`Model ${model} not available`);
+        throw /^Gemini \d/.test(e.message) ? new Error(e.message) : e;
+      }
       const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
       if (!text) throw new Error('Empty answer (possibly blocked by a safety filter).');
-      return JSON.parse(text);
+      try {
+        return JSON.parse(text);
+      } catch (_) {
+        // Now and then a model returns broken JSON (a runaway string, a cut-off answer). Another model / another try
+        // usually answers fine, so treat it like a busy server instead of giving up.
+        throw new Error('Gemini 502: the answer was not valid JSON');
+      }
     } catch (err) {
       if (err.name === 'AbortError' && signal) throw err; // the caller cancelled
-      if (err.name === 'TimeoutError' || err.name === 'AbortError') err = new Error('Gemini 504: no answer in 20 s');
+      if (err.name === 'TimeoutError' || err.name === 'AbortError') err = new Error('Gemini 504: no answer in 30 s');
       lastErr = err;
       if (!RETRYABLE.test(String(err.message))) break;
     }
@@ -476,7 +480,7 @@ async function callGemini({ apiKey, parts, schema, signal }) {
 
 const imagePart = (b64, mime) => ({ inline_data: { mime_type: mime || 'image/png', data: b64 } });
 
-export async function analyzeGarmentPhoto({ apiKey, imageBase64, mimeType, enums, worn = false, signal }) {
+export async function analyzeGarmentPhoto({ imageBase64, mimeType, enums, worn = false, signal }) {
   const prompt = worn
     ? 'You are cataloguing a clothing item for a virtual try-on shop. The picture shows a mannequin wearing a plain green or magenta bodysuit ' +
       '(short-sleeve top and leggings in that colour) and ONE garment worn over it. Describe ONLY that garment, never the bodysuit, ' +
@@ -486,17 +490,17 @@ export async function analyzeGarmentPhoto({ apiKey, imageBase64, mimeType, enums
       'only (ignore the model, other clothes, background and watermarks). Answer with the JSON schema. ' +
       'If the garment is shown flat, judge the fit from its proportions and from the product category; if unsure, pick the ' +
       'most likely value and give a low confidence. Do not invent measurements.';
-  const raw = await callGemini({ apiKey, parts: [{ text: prompt }, imagePart(imageBase64, mimeType)], schema: garmentSchema(enums), signal });
+  const raw = await callGemini({ parts: [{ text: prompt }, imagePart(imageBase64, mimeType)], schema: garmentSchema(enums), signal });
   return normalizeGarment(raw, enums);
 }
 
-export async function readSizeChartImage({ apiKey, imageBase64, mimeType, signal }) {
+export async function readSizeChartImage({ imageBase64, mimeType, signal }) {
   const prompt =
     'This picture (or part of it) contains a clothing SIZE TABLE from a shop. Read it exactly as printed, in any language ' +
     '(Uzbek, Russian, English). Decide whether the table gives measurements of the GARMENT itself (product length, ' +
     'chest circumference of the garment, sleeve...) or only BODY data of the wearer (height, weight, body chest, age), or both. ' +
     'Copy numbers exactly; a printed range like "122-126" becomes min 122, max 126. Return EVERY row of the table, one object per size label. Also copy the numeric size printed with the label into sizeNumber: a range like "44-48" or "44–48" is min 44 AND max 48 (always give both numbers of a range); a single number like "54" is min 54 and max 54. Use the international size label ' +
     '(S, M, L, XL, 2XL...) in sizeLabel, keep combined labels like "M / L" as printed. Do not estimate anything that is not printed.';
-  const ext = await callGemini({ apiKey, parts: [{ text: prompt }, imagePart(imageBase64, mimeType)], schema: chartSchema, signal });
+  const ext = await callGemini({ parts: [{ text: prompt }, imagePart(imageBase64, mimeType)], schema: chartSchema, signal });
   return ext;
 }

@@ -14,7 +14,7 @@
 <div class="legend"><span><i style="background:#e11"></i>anchors (auto-detected)</span><span><i style="background:#06f"></i>mannequin landmarks 11-16 (MediaPipe)</span><span><i style="background:#0a0"></i>neckFront</span></div>
 <div class="wrap" id="out"></div>
 <script type="module">
-import { listCustomGarments } from '../js/core/garmentStore.js';
+import { listCustomGarments } from '../js/core/garmentCatalog.js';
 const out = document.getElementById('out');
 const load = (src) => new Promise((r) => { const i = new Image(); i.onload = () => r(i); i.onerror = () => r(null); i.src = src; });
 const list = await listCustomGarments();

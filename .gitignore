@@ -4,3 +4,12 @@ assets/avatars2d/
 
 # Personal notes (kept locally, not on GitHub)
 docs/
+
+# Backend (Django): local database, uploaded files, secrets, virtualenv
+backend/.env
+backend/db.sqlite3
+backend/media/
+backend/private_media/
+backend/staticfiles/
+backend/.venv/
+**/__pycache__/

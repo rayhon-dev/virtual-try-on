@@ -1,5 +1,5 @@
 // Node tests for js/core/garmentAI.js (no network: canned model answers). Run: node tests/garmentAI.test.mjs
-import { normalizeGarment, parseSizeLabels, chartFromExtraction, completeWithTemplate, chartPlausibility, chartFromKnownSize, bodyChestsFromSizeNumbers, chartFromBodyChests, buildDressingPrompt, chooseSuitColor, detectSuitColor, suitClashes } from '../js/core/garmentAI.js';
+import { analyzeGarmentPhoto, normalizeGarment, parseSizeLabels, chartFromExtraction, completeWithTemplate, chartPlausibility, chartFromKnownSize, bodyChestsFromSizeNumbers, chartFromBodyChests, buildDressingPrompt, chooseSuitColor, detectSuitColor, suitClashes } from '../js/core/garmentAI.js';
 
 const enums = {
   category: ['tops', 'outerwear'], type: ['sweater', 't-shirt', 'cardigan', 'hoodie', 'shirt', 'jacket', 'coat'],
@@ -146,5 +146,49 @@ test('15 sizes given only as clothing size numbers (S/M 44-48 ...)', () => {
   ok(bodyChestsFromSizeNumbers({ rows: [R('M', 8, 10)] }) === null, 'US numbers are not guessed');
   ok(bodyChestsFromSizeNumbers({ rows: [{ sizeLabel: 'M', chest: { min: 100, max: 104 }, sizeNumber: '46' }] }) === null, 'real cm table wins');
 });
+
+// A model sometimes answers with broken JSON: that must be retried on the next model, not end in "AI auto-fill failed".
+{
+  const answers = ['{"category": "tops", "type": "sweater" "oops', '{"category":"tops","type":"t-shirt","sleeveType":"short"}'];
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.document = { cookie: 'csrftoken=t' };
+  globalThis.fetch = async (url, init) => {
+    const model = JSON.parse(init.body).model;   // the browser talks to our proxy, which gets the model name
+    calls.push(String(url) + '|' + model);
+    const text = answers[Math.min(calls.length - 1, answers.length - 1)];
+    return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text }] } }] }) };
+  };
+  try {
+    const r = await analyzeGarmentPhoto({ imageBase64: 'AA==', mimeType: 'image/png', enums, worn: true });
+    test('broken JSON from the first model is retried on the next model', () => {
+      ok(calls.length === 2, 'two calls, got ' + calls.length);
+      ok(calls[0] !== calls[1] && calls.every((c) => c.startsWith('/api/ai/gemini/|')), 'proxy URL, a different model the second time: ' + calls);
+      ok(r.fields.type === 't-shirt' && r.fields.sleeveType === 'short', 'the valid answer is used: ' + JSON.stringify(r.fields));
+    });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+// Our server's refusals must not be retried as if Google were busy; Google's 503 must be.
+{
+  const realFetch = globalThis.fetch;
+  const run = async (status, detail) => {
+    let n = 0;
+    globalThis.fetch = async () => { n++; return { ok: false, status, json: async () => ({ detail }) }; };
+    const err = await analyzeGarmentPhoto({ imageBase64: 'AA==', mimeType: 'image/png', enums }).then(() => null, (e) => e);
+    return { n, msg: err && err.message };
+  };
+  try {
+    const noKey = await run(501, 'AI is not set up on the server: put GEMINI_API_KEY into backend/.env and restart.');
+    const notStaff = await run(403, 'You do not have permission to perform this action.');
+    test('server refusals stop at once and keep their message', () => {
+      ok(noKey.n === 1 && /backend\/\.env/.test(noKey.msg), JSON.stringify(noKey));
+      ok(notStaff.n === 1 && /permission/.test(notStaff.msg), JSON.stringify(notStaff));
+    });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
 console.log(failed ? `${failed} test(s) FAILED` : 'All garmentAI tests passed.');
 process.exit(failed ? 1 : 0);
