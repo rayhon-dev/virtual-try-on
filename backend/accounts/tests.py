@@ -93,6 +93,7 @@ class FrontendServingTests(TestCase):
         self.assertEqual(self.client.get('/dressing.html').status_code, 200)
         self.assertEqual(self.client.get('/login.html').status_code, 200)
         self.assertEqual(self.client.get('/profile.html').status_code, 200)
+        self.assertEqual(self.client.get('/dressing.html')['X-Frame-Options'], 'SAMEORIGIN')   # same-site frames only (try-on test grid)
         self.assertEqual(self.client.get('/js/core/api.js').status_code, 200)
         for path in ('/backend/db.sqlite3', '/backend/.env', '/.git/config', '/js/../backend/manage.py', '/README.md', '/nope.html'):
             self.assertEqual(self.client.get(path).status_code, 404, path)

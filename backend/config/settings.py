@@ -101,6 +101,9 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # Login. The same-origin static frontend uses the session cookie (no CORS, no tokens in JS).
 LOGIN_URL = '/admin/login/'
+# Pages may be shown in a frame ONLY by this same site (tests/tryon-grid.html renders dressing.html in iframes). Other sites still cannot frame us.
+X_FRAME_OPTIONS = 'SAMEORIGIN'
+
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = 'Lax'
 if not DEBUG:

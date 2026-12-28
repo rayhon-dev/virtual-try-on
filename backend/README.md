@@ -57,7 +57,7 @@ Google is never called in tests (`urlopen` is mocked).
 - `config/` settings, urls, `frontend.py` (serves the static site, no-cache). Secrets come from `.env`, never from the code.
 - `accounts/` `Profile` (gender, height, measurements, avatar), auth and profile/avatar endpoints, validators.
 - `garments/` `Garment` (searchable columns + the full browser record in `data`), catalogue API, Gemini proxy (`ai_views.py`),
-  `import_catalog` command (loads `data/garments.json` or an old `catalog-export.json`).
+  `import_catalog` command (loads an old `catalog-export.json`; the browser export page was removed).
 
 ## Not done yet / for deployment
 
