@@ -1,7 +1,7 @@
 # Virtual Try-On 
 
-A browser-only **2D virtual try-on** for outerwear. A user uploads a full-body photo and gets a
-standard-pose avatar. They try on catalog garments, and the app:
+A **2D virtual try-on** for outerwear (browser front end + Django back end). A user makes a
+standard-pose avatar and saves it in their profile. They try on catalog garments, and the app:
 
 - recommends the **best size** (S/M/L/XL) from body vs. garment measurements in cm;
 - draws the garment on the avatar at its **real physical size**, so a size that is too small
@@ -17,35 +17,43 @@ never per try-on. Trying on and switching sizes run locally in the browser, inst
 
 ## Quick start (for anyone who downloads the project)
 
-You need: **Python 3** (only to serve the files; any static web server works) and a recent **Chrome / Edge** browser.
-No `npm install`, no build step.
+You need: **Python 3** and a recent **Chrome / Edge** browser. No `npm`, no build step.
 
 ```bash
 git clone https://github.com/rayhon-dev/virtual-try-on.git
-cd virtual-try-on
-python3 -m http.server 8000
+cd virtual-try-on/backend
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env            # edit it yourself; git-ignored
+python manage.py migrate
+python manage.py createsuperuser
+python manage.py runserver 8000
 ```
 
-1. Open http://localhost:8000 (redirects to `dressing.html`). ES modules and MediaPipe do not load from `file://`,
-   so a local server is required. While developing, keep DevTools → Network → **Disable cache** on (or run
-   `npx http-server -p 8000 -c-1`), otherwise the browser may keep running old JS (hard refresh: Ctrl+Shift+R).
-2. **Without any key** you can already: pick a demo model, try on the built-in garments, switch sizes, see the fit
-   verdict, and use the admin page (`admin.html`) including "Measure from a photo" (no AI is used there).
-3. **With a Gemini key** (below) you also get: avatar redraw from a user's photo, and automatic garment categories and
-   size-chart reading in the admin.
-4. Check that everything works: `for f in photoMeasure cameraGuide garmentAI sizeLabels chartBuilder trainingData; do node tests/$f.test.mjs; done`
-   (Node 18+; all should print "passed").
+1. Open http://localhost:8000 (the dressing room). Django serves the frontend and the API on one origin, so
+   there is nothing else to start. Details, API and permissions: [backend/README.md](backend/README.md).
+2. Pages: `login.html` -> `profile.html` (make the avatar, enter or measure the body, then "Go to the dressing room") -> `dressing.html`
+   (shows the user's own avatar). `admin.html` is the garment studio (admins only).
+   **Guests** can pick a demo model, try on the catalogue and switch sizes. **Logged-in users** (register on
+   `login.html`) keep their own avatar and measurements in the profile. **Staff** (`createsuperuser`, or tick "staff" in
+   `/admin/`) can open `admin.html` to add garments.
+3. Garment AI (categories, size-chart reading) needs a free Gemini key in `backend/.env` (`GEMINI_API_KEY`), see below.
+   Without it everything else works, including "Measure from a photo" (no AI).
+4. Tests: `cd backend && python manage.py test` and, from the project folder,
+   `for f in tests/*.test.mjs; do node $f | tail -1; done` (Node 18+; all should say "passed").
 
-The camera in "Take it with the camera" only works on `https://` or `localhost` (so on a phone it needs the site to
-be served over HTTPS, e.g. GitHub Pages).
+The camera in "Take it with the camera" only works on `https://` or `localhost`; on a phone the site must be served over HTTPS.
 
-### Gemini API key (avatar generation, garment analysis)
+### Gemini key (garment analysis, size-chart reading)
 
-Get a free key at https://aistudio.google.com/apikey, then copy `js/local-config.example.js` to `js/local-config.js`
-and put the key there (`export const GEMINI_API_KEY = '...'`).
-`js/local-config.js` is git-ignored. **Demo only:** the key is used from the browser; before any public
-deployment it must move to a server-side proxy. Never put the key in chat, code or git, and never serve
-this folder through a public tunnel while the file is inside it (`http.server` serves every file).
+Get a free key at https://aistudio.google.com/apikey and write it into `backend/.env` yourself (`GEMINI_API_KEY=...`);
+restart the server. The browser never sees the key: `admin.js` asks `POST /api/ai/gemini/`, the server adds the key.
+Staff only, 100 requests/hour per user. Never put the key in chat, code or git.
+
+**Avatars.** Generating an avatar from a user's photo through the API needs a paid image model, so it is off
+(`AVATAR_AI_ENABLED=0`). Instead the profile offers "copy the prompt" -> the user makes the avatar in the Gemini app by hand ->
+uploads the ready picture; MediaPipe checks it in the browser. The user's own photo is never uploaded to this site.
+(`js/local-config.js` with a key is only used by the old direct avatar generation and can be left out.)
 
 ---
 
@@ -78,15 +86,16 @@ this folder through a public tunnel while the file is inside it (`http.server` s
      sleeve / hem. The admin drags the points if needed; lines show their length in cm and a warning appears
      when the chest is far from the hem (usually wrong armpit points). "Rotate 90°" fixes a sideways photo.
      "Take it with the camera" (phone, needs HTTPS or localhost) guides the distance/tilt and auto-captures.
-6. Saved in the browser's IndexedDB.
+6. Saved to the server catalogue (`POST /api/garments/`, staff only), visible to every user.
 
-### 2. User creates an avatar (`dressing.html`, once per user)
-1. Photo check (`photoCheck.js`) → Gemini redraws the person in a standard pose: white T-shirt,
-   black leggings, arms slightly away from the body, hair tied back, grey background, 3:4, body width
-   preserved (prompt in `js/core/avatarGen.js`) → output check (`geminiValidate.js`).
+### 2. User creates an avatar (`dressing.html`, once per user, needs login)
+1. The user copies the prompt (`PROMPT` in `js/core/avatarGen.js`), makes the avatar in the Gemini app (white T-shirt,
+   black leggings, arms slightly away from the body, grey background, 3:4) and uploads it. Photo check (`photoCheck.js`)
+   runs in the browser. Direct generation from a photo (`AVATAR_AI_ENABLED=1`) still exists but is off.
+   The picture is saved in the profile (`PUT /api/me/avatar/`, private).
 2. MediaPipe Pose: 33 landmarks + person mask, height in pixels.
 3. Measurements: the user enters height; the others are **estimated from the photo** and must be
-   confirmed or corrected by the user.
+   confirmed or corrected by the user, then saved in the profile (`PATCH /api/me/profile/`).
 
 ### 3. Dressing room (every try-on, no AI)
 1. **Fit engine** (`js/core/fitEngine.js`): per zone `ease = garment − body` (cm) is compared with the
@@ -115,18 +124,22 @@ js/core/fitEngine.js  size/fit calculation
 js/core/avatarGen.js  Gemini avatar generation + prompt
 js/core/geminiValidate.js, photoCheck.js   input/output checks
 js/core/garmentImage.js   background removal, Magic Eraser
-js/core/garmentStore.js   garments in IndexedDB
+js/core/api.js            fetch wrapper (session cookie, CSRF), login/register
+js/core/authBar.js        login / logout bar on every page
+js/core/garmentCatalog.js garment catalogue from the API
+js/core/profileStore.js   profile + avatar API, browser-cache owner check
 js/core/garmentAI.js      Gemini garment analysis + size-chart reading, chart building/validation
 js/core/sizeLabels.js     size labels (S/M/L, numeric) helpers
 js/core/photoMeasure.js   A4 detection, straightening, garment mask, measuring points (pure pixel code)
 js/core/cameraGuide.js    live-camera checks (sheet size, tilt, cut-off) and auto-capture counter
 js/core/chartBuilder.js   size chart tables from measured/known values
 js/core/trainingData.js   saves photo + corrected points as training data (IndexedDB), JSON export
+js/core/bodyMeasure.js    body measurements from front + side photos (pure maths, tunable CONFIG)
 js/core/storage.js        body measurements (fields, validation, localStorage)
 js/core/data.js           JSON loading
 js/ui/catalogPanel.js     catalog helpers
 data/fitRules.json        fit rules (zones, target ranges, penalties)
-data/garments.json        built-in catalog
+data/garments.json        old built-in catalog (only a source for `manage.py import_catalog`; the app reads the API)
 data/defaultCharts.json   size chart templates for the admin
 lib/mediapipe/            MediaPipe Tasks Vision + pose model (local)
 assets/garments/          built-in garment images
@@ -137,14 +150,15 @@ assets/mannequins/        standard mannequin images
 assets/3d-test/           3D experiment outputs (not used by the app)
 ```
 
-Storage: garments → IndexedDB `vto-garments`; avatar → IndexedDB `FitCheckDressingDB`;
-measurements → localStorage `fitcheck.body.v1`. Everything stays in the current browser.
+Storage: garments, profiles and avatars live on the server (SQLite + `backend/media`, `backend/private_media`).
+The browser keeps only a cache of the logged-in user's avatar (IndexedDB `FitCheckDressingDB`) and measurements
+(localStorage `fitcheck.body.v1`); the cache is wiped when another account logs in. Training data stays local (`vto-training`).
 
 ---
 
 ## Tests
 
-Node (no install needed): `for f in photoMeasure cameraGuide garmentAI sizeLabels chartBuilder trainingData; do node tests/$f.test.mjs; done`
+Node (no install needed): `for f in tests/*.test.mjs; do node $f | tail -1; done`; Django: `cd backend && python manage.py test`
 
 - `tests/photoMeasure.test.mjs` (17 cases, synthetic photo with known geometry), `cameraGuide`, `garmentAI`,
   `sizeLabels`, `chartBuilder`, `trainingData`.
@@ -203,22 +217,44 @@ the catalog, so the app stays 2D.
 ## Limitations
 
 2D does not re-simulate folds for each body; results depend on a standard-pose avatar; demo size
-charts are estimated (except one real garment); women's outerwear only for now; data is per browser
-(no server); the API key is client-side (demo only); user photos are sent to Google.
+charts are estimated (except one real garment); runs locally only (deployment is a later step, see backend/README.md);
+the avatar is made by hand in the Gemini app (the user's photo goes to Google there, not to this site).
 
 ## Roadmap
 
-Server catalog + API proxy + privacy controls → men's mannequin → automated garment preparation in
+Deployment → body measurements from two photos (front + side, in the browser) → men's mannequin → automated garment preparation in
 the admin → multiple garments at once → mobile UI → bottoms → shop widget / marketplace integration.
 
-## Publishing (so every visitor sees the garments)
+## Publishing garments
 
-Garments created in `admin.html` live only in that browser (IndexedDB). To publish them:
+Garments are added by staff in `admin.html` and saved on the server; every user sees them at once. Moving old data:
+`tools/export-garments.html` (open it in the browser that holds the old IndexedDB garments) downloads `catalog-export.json`, then
+`cd backend && python manage.py import_catalog ~/Downloads/catalog-export.json ../data/garments.json`. Safe to re-run (same id = replaced).
 
-1. `admin.html` → **Export all garments for publishing** → `catalog-export.json` is downloaded.
-2. `node tools/import-catalog.mjs path/to/catalog-export.json` → images go to `assets/garments/`,
-   data to `data/garments.json`.
-3. Commit, push, and serve the repo as a static site (e.g. GitHub Pages).
+## Body measurements from two photos (first version)
 
-Visitors without a photo can pick a **demo model** (`data/demoAvatars.json`, `assets/demo-avatars/`).
-On the public site there is no Gemini key, so an uploaded photo is used as-is (no AI redraw).
+The profile page has no automatic guess from the avatar picture any more: the measurement form starts empty and is filled either by hand or
+by "Measure from 2 photos". (The old single-picture estimate, `estimateMeasurementsFromPhoto` in `dressing.js`, is still used for demo models.)
+On a first real test the old avatar estimate was 3-4 cm off, the first two-photo version up to 15-27 cm off (arms merged with the torso);
+the arm-cutting version (v2) has not been measured yet. Use `tests/body-benchmark.html` to compare predictions with a tape measure.
+
+On `profile.html` (card on the right): "Measure from 2 photos". Front + side photo, whole body, fitted clothes, height
+entered first. MediaPipe (pose + body outline) runs in the browser; `js/core/bodyMeasure.js` (pure maths, no DOM) turns the
+body width (front) and depth (side) at chest / waist / hip level into circumferences (ellipse formula) and the joint span into
+shoulder width. It refuses photos that are not full-body, not frontal / not sideways, and warns about tilted shoulders, leaning,
+low contrast and arms merged with the torso. The photos never leave the browser; the numbers fill the form, the user corrects
+them, and the profile stores them with `source: photo` and a confidence per value.
+
+**Not calibrated yet.** Every tunable number is in `CONFIG` at the top of `bodyMeasure.js` (levels on the torso, per-key
+circumference coefficients, shoulder factor, thresholds). The maths is tested only on synthetic bodies
+(`tests/bodyMeasure.test.mjs`); confidence is never "high" until the coefficients are checked. To calibrate: measure 5-10 people with a
+tape measure, take the two photos, compare chest / waist / hip / shoulder, then adjust `circumferenceCoeff` and `levels`.
+
+## After the deadline (ideas, not done)
+
+- Garment cutting: replace the colour heuristics by a clothes segmentation model (SegFormer-clothes, u2net_cloth_seg or SAM).
+  Known small leftovers: a tiny dot at the sweater collar, a notch at a cuff; the hand brush fixes them. The newest edge rules
+  (rim peeling, outline smoothing) were checked only on a pink sweater and a black T-shirt: test striped, denim, white and
+  contrast-trim garments.
+- Calibrate the two-photo measurement (see above) and, if needed, move it from ellipse maths to a trained model.
+- Deployment (HTTPS, real DB, Redis for throttling).

@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>My profile — FitCheck</title>
+
+  <!-- Google Fonts (Loaded optionally & silently without blocking if offline) -->
+  <script>
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      const fontLink = document.createElement('link');
+      fontLink.rel = 'stylesheet';
+      fontLink.href = 'https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap';
+      fontLink.onerror = () => {};
+      document.head.appendChild(fontLink);
+    }
+  </script>
+
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/pages.css">
+  <link rel="stylesheet" href="css/dressing.css">
+</head>
+<body data-page="profile">
+  <div class="dressing-layout">
+    <header class="topbar">
+      <a class="logo" href="dressing.html">
+        <img class="logo-img" src="assets/logo.png" alt="" width="36" height="36">
+        <span class="logo-text">
+          <span class="logo-name"><b>Fit</b>Check</span>
+          <span class="logo-tagline">Virtual try-on &amp; size advisor</span>
+        </span>
+      </a>
+      <nav id="auth-bar" style="margin-left:auto;display:flex;gap:8px;align-items:center;" aria-label="Account"></nav>
+    </header>
+
+    <div class="dressing-body">
+      <!-- Left Column: Selected Pieces & Model Setup -->
+      <aside class="dressing-sidebar" aria-label="Selected Pieces and Model">
+        <div hidden><section class="card new-look-card">
+          <div class="card-header-row">
+            <h2>Fitting Rack</h2>
+          </div>
+          <div id="worn-items-list" class="worn-items-list">
+            <div class="empty-rack-msg">
+              <svg class="empty-rack-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+                <path d="M16 11V7a4 4 0 0 0-8 0v4M5 9h14l1 12H4L5 9z"/>
+              </svg>
+              <span class="empty-rack-title">Pick an item from the wardrobe</span>
+            </div>
+          </div>
+          <div id="fit-result-area" class="fit-result-area" hidden>
+            <!-- Rendered dynamically by JS: preference selector, verdict, score, zone table -->
+          </div>
+          <div class="new-look-actions">
+            <button type="button" class="btn btn-ghost" id="take-off-btn" disabled>Clear Outfit</button>
+          </div>
+        </section></div>
+
+        <section class="card avatar-control-card">
+          <div class="card-header-row">
+            <h2>Your Model</h2>
+          </div>
+          <div id="avatar-status-area">
+            <div id="avatar-message-area" class="message-area" role="alert" hidden></div>
+
+            <!-- STATE 1: Upload -->
+            <div id="flow-upload" class="flow-state">
+              <!-- Guest: no account, no own avatar (demo models below stay available) -->
+              <div id="upload-guest-block" class="manual-avatar">
+                <p><strong>Want to try clothes on yourself?</strong></p>
+                <p class="text-sm muted">Log in or register to make your own model. Without an account you can use the demo models below.</p>
+                <a class="btn btn-primary" id="guest-login-link" href="login.html?next=%2Fdressing.html" style="display:block;text-align:center;">Log in / Register</a>
+              </div>
+
+              <!-- Logged in but no avatar yet: it is made on the profile page -->
+              <div id="upload-profile-block" class="manual-avatar" hidden>
+                <p><strong>Make your own model first</strong></p>
+                <p class="text-sm muted">Your avatar and measurements live in your profile. Create them once, then the dressing room always shows you.</p>
+                <a class="btn btn-primary" href="profile.html" style="display:block;text-align:center;">Create my avatar</a>
+              </div>
+
+              <!-- Logged in, image AI is off: the user makes the avatar by hand in the Gemini app and uploads it ready -->
+              <div id="upload-manual-block" class="manual-avatar" hidden>
+                <ol class="manual-steps">
+                  <li>
+                    <strong>Copy the prompt</strong>
+                    <button type="button" class="btn btn-ghost" id="copy-prompt-btn" style="margin-left:8px">Copy prompt</button>
+                    <span class="text-sm muted" id="copy-prompt-status" role="status"></span>
+                    <textarea id="avatar-prompt-text" class="text-input" rows="3" readonly aria-label="Avatar prompt" style="margin-top:6px;font-size:0.75rem"></textarea>
+                  </li>
+                  <li><strong>Open the Gemini app</strong>, attach <em>one</em> full-length photo of yourself (head to feet, fitted clothes, facing the camera), paste the prompt and send. Save the picture it makes. <span class="muted">Your own photo goes only to Gemini, never to this site.</span></li>
+                  <li>
+                    <strong>Upload the picture Gemini made</strong>
+                    <input type="file" id="manual-avatar-input" accept="image/png, image/jpeg, image/webp, .png, .jpg, .jpeg, .webp" class="file-input" style="margin-top:6px">
+                    <button type="button" class="btn btn-primary" id="manual-avatar-btn" style="width:100%;margin-top:8px">Set my avatar</button>
+                  </li>
+                </ol>
+
+              </div>
+
+              <div id="upload-photo-block" hidden>
+              <div class="field">
+                <label class="field-label" for="photo-input">Upload your full-length photo</label>
+                <input type="file" id="photo-input" accept="image/png, image/jpeg, image/webp, .png, .jpg, .jpeg, .webp" class="file-input">
+              </div>
+
+              <!-- Photo Guidelines -->
+              <div class="photo-guidelines">
+                <div class="photo-guidelines-figure">
+                  <svg class="guidelines-silhouette" viewBox="0 0 60 140" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                    <!-- Head -->
+                    <ellipse cx="30" cy="14" rx="8" ry="10" fill="#CBD5E1"/>
+                    <!-- Neck -->
+                    <rect x="27" y="24" width="6" height="6" rx="2" fill="#CBD5E1"/>
+                    <!-- Torso -->
+                    <path d="M20 30 L40 30 L42 70 L18 70 Z" fill="#CBD5E1" rx="2"/>
+                    <!-- Arms slightly away -->
+                    <path d="M20 32 L12 60 L15 61 L22 36" fill="#CBD5E1"/>
+                    <path d="M40 32 L48 60 L45 61 L38 36" fill="#CBD5E1"/>
+                    <!-- Legs -->
+                    <rect x="20" y="70" width="9" height="50" rx="3" fill="#CBD5E1"/>
+                    <rect x="31" y="70" width="9" height="50" rx="3" fill="#CBD5E1"/>
+                    <!-- Shoes -->
+                    <rect x="18" y="118" width="13" height="6" rx="2" fill="#94A3B8"/>
+                    <rect x="30" y="118" width="13" height="6" rx="2" fill="#94A3B8"/>
+                    <!-- Margin arrows -->
+                    <line x1="30" y1="0" x2="30" y2="5" stroke="#94A3B8" stroke-width="0.8" stroke-dasharray="2 1"/>
+                    <line x1="30" y1="128" x2="30" y2="140" stroke="#94A3B8" stroke-width="0.8" stroke-dasharray="2 1"/>
+                  </svg>
+                </div>
+                <ul class="photo-guidelines-list">
+                  <li>One person, head to feet, shoes visible, nothing cut off</li>
+                  <li>Facing the camera, standing straight, arms slightly away from the body</li>
+                  <li>Camera at chest height, 2–3 m away, vertical photo</li>
+                  <li>Light, fitted clothes (T-shirt, leggings); no coat or baggy clothes</li>
+                  <li>Bright even light, simple background, nobody else in the photo</li>
+                </ul>
+                <p class="photo-guidelines-formats">JPG, PNG or WebP · Max 10 MB</p>
+              </div>
+
+              <div class="avatar-action-column" style="display:flex;flex-direction:column;gap:8px">
+                <button type="button" class="btn btn-primary" id="start-avatar-btn">Create Avatar (with AI)</button>
+                <button type="button" class="btn btn-ghost" id="use-photo-direct-btn" style="border:1px solid var(--border-color);font-size:0.82rem">Use original photo (no AI)</button>
+              </div>
+              </div><!-- /upload-photo-block -->
+
+              <div class="demo-models">
+                <p class="demo-models-title">…or try with a demo model</p>
+                <div id="demo-models-list" class="demo-models-list"><!-- filled from data/demoAvatars.json --></div>
+              </div>
+
+              <p class="privacy-note" id="upload-privacy-note">Your photo is sent to Google Gemini to create your avatar and is stored only on this device. You can delete it any time.</p>
+            </div>
+
+            <!-- STATE 2: Working / Processing -->
+            <div id="flow-working" class="flow-state" hidden>
+              <div class="working-indicator">
+                <div class="spinner"></div>
+                <p class="working-text" id="working-text">Checking photo…</p>
+              </div>
+              <button type="button" class="btn btn-ghost" id="cancel-processing-btn">Cancel</button>
+            </div>
+
+            <!-- STATE 3: Review (original vs AI side by side) -->
+            <div id="flow-review" class="flow-state" hidden>
+              <p class="text-sm muted" style="margin-bottom:10px">Compare your original photo with the AI-generated avatar.</p>
+              <div class="review-compare">
+                <div class="review-img-box">
+                  <img id="review-original-img" alt="Original photo">
+                  <span class="review-label">Original</span>
+                </div>
+                <div class="review-img-box">
+                  <img id="review-ai-img" alt="AI avatar">
+                  <span class="review-label">Avatar</span>
+                </div>
+              </div>
+              <div id="review-warning" class="review-warning" hidden></div>
+              <div class="review-actions">
+                <button type="button" class="btn btn-primary" id="accept-avatar-btn">Use This Avatar</button>
+                <button type="button" class="btn btn-ghost" id="retry-avatar-btn">Try Again</button>
+                <button type="button" class="btn btn-ghost" id="cancel-avatar-btn">Cancel</button>
+              </div>
+            </div>
+
+            <!-- STATE 4: Measurements Form -->
+            <div id="flow-measurements" class="flow-state" hidden>
+              <!-- Profile page: height + weight + two photos first, the numbers come after -->
+              <div id="photo-measure-card">
+                <h3 style="margin:0 0 4px;font-size:1rem;">1. Your height and weight</h3>
+                <div class="field"><label class="field-label" for="bm-height">Height, cm</label>
+                  <input type="number" id="bm-height" class="text-input" min="140" max="210" step="0.5" placeholder="e.g. 165"></div>
+                <div class="field"><label class="field-label" for="bm-weight">Weight, kg</label>
+                  <input type="number" id="bm-weight" class="text-input" min="30" max="250" step="0.5" placeholder="e.g. 56"></div>
+                <h3 style="margin:14px 0 4px;font-size:1rem;">2. Two photos</h3>
+                <p class="text-sm muted" style="margin:0 0 8px">Whole body, tight clothes, plain background. The photos stay in your browser; only the numbers are used.</p>
+                <div class="pose-guides">
+                  <a href="assets/pose-guides/front.svg" target="_blank" rel="noopener"><img src="assets/pose-guides/front.svg" alt="How to stand for the front photo"></a>
+                  <a href="assets/pose-guides/side.svg" target="_blank" rel="noopener"><img src="assets/pose-guides/side.svg" alt="How to stand for the side photo"></a>
+                </div>
+                <div class="field"><label class="field-label" for="bm-front">Front photo</label>
+                  <input type="file" id="bm-front" accept="image/png, image/jpeg, image/webp" class="file-input"></div>
+                <div class="field"><label class="field-label" for="bm-side">Side photo</label>
+                  <input type="file" id="bm-side" accept="image/png, image/jpeg, image/webp" class="file-input"></div>
+                <label class="text-sm" style="display:flex;gap:8px;align-items:flex-start;margin:6px 0;cursor:pointer"><input type="checkbox" id="bm-allow-edge" style="margin-top:3px"><span>My head or feet touch the edge of the photo and I cannot retake it (less accurate)</span></label>
+                <button type="button" class="btn btn-primary" id="bm-run-btn" style="width:100%;margin:8px 0;">Measure me</button>
+                <div id="bm-status" class="review-warning" hidden role="status"></div>
+                <button type="button" class="btn-link" id="bm-manual-link" style="margin:6px 0 10px">I will type my measurements myself</button>
+              </div>
+
+              <div id="measure-results" hidden>
+                <h3 style="margin:10px 0 4px;font-size:1rem;">3. Your measurements</h3>
+                <p class="text-sm muted" style="margin-bottom:10px">Check them with a tape measure and correct what is off.</p>
+              <div class="field">
+                <label class="field-label" for="gender-select">Gender</label>
+                <select id="gender-select" class="text-input">
+                  <option value="female">Female</option>
+                  <option value="male">Male</option>
+                </select>
+              </div>
+              <div id="estimate-banner" class="review-warning" hidden>
+                Values below are <strong>estimated from your photo</strong> using your height.
+                Change your height first, then check every value (a tape measure is best).
+              </div>
+              <div id="measurements-fields-container">
+                <!-- Built dynamically by JS from MEASUREMENT_FIELDS -->
+              </div>
+              <div id="measurement-cross-check" class="review-warning" hidden></div>
+              <label id="estimate-confirm-row" class="text-sm" style="display:flex;gap:8px;align-items:flex-start;margin:10px 0;cursor:pointer" hidden>
+                <input type="checkbox" id="estimate-confirm" style="margin-top:3px">
+                <span>I checked these measurements and they are correct.</span>
+              </label>
+              <button type="button" class="btn btn-primary" id="save-measurements-btn">Save &amp; Continue</button>
+              </div>
+            </div>
+
+            <!-- STATE 5: Ready (avatar active, summary) -->
+            <div id="flow-ready" class="flow-state" hidden>
+              <div class="model-summary-box">
+                <div class="model-summary-row">
+                  <span class="model-stat-item" id="summary-height">Height: <strong>--</strong></span>
+                  <button type="button" class="btn-link edit-model-link" id="edit-measurements-btn">Edit</button>
+                </div>
+                <div class="model-measurements-grid" id="readout-measurements">
+                  <!-- Rendered dynamically by JS: Chest, Waist, Hip, Shoulder -->
+                </div>
+              </div>
+              <div class="avatar-action-row" style="margin-top:10px">
+                <button type="button" class="btn btn-ghost" id="new-photo-btn" style="font-size:0.75rem">New Photo</button>
+                <button type="button" class="btn btn-ghost" id="delete-avatar-btn" style="font-size:0.75rem;color:var(--ink-muted)">Delete</button>
+              </div>
+            </div>
+
+            <!-- Developer section (only visible with ?dev=1) -->
+            <div id="flow-dev" class="flow-state dev-section" hidden>
+              <h3 class="dev-section-title">Developer Tools</h3>
+              <div class="field">
+                <label class="field-label" for="ready-photo-input">Upload ready avatar (no API)</label>
+                <input type="file" id="ready-photo-input" accept="image/png, image/jpeg, .png, .jpg, .jpeg" class="file-input">
+              </div>
+              <button type="button" class="btn btn-ghost" id="upload-ready-btn" style="width:100%;margin-bottom:8px">Set Model</button>
+              <div class="field">
+                <label class="field-label" for="api-key-input">Access Token (manual)</label>
+                <input type="password" id="api-key-input" placeholder="Enter key (session only)" class="text-input">
+              </div>
+              <button type="button" class="btn btn-ghost" id="create-avatar-btn" style="width:100%;margin-bottom:8px">Generate Model (manual)</button>
+              <button type="button" class="btn btn-ghost" id="load-test-avatar-btn" style="width:100%;margin-bottom:8px">Use Demo Model</button>
+              <div class="avatar-action-row" style="margin-top:8px">
+                <label class="checkbox-label" for="debug-fit-toggle">
+                  <input type="checkbox" id="debug-fit-toggle"> Debug fit
+                </label>
+                <label class="checkbox-label" for="show-landmarks-toggle">
+                  <input type="checkbox" id="show-landmarks-toggle"> Pose Skeleton
+                </label>
+                <label class="checkbox-label" for="show-garment-anchors-toggle">
+                  <input type="checkbox" id="show-garment-anchors-toggle"> Fitting Anchors
+                </label>
+                <label class="checkbox-label" for="smooth-sleeves-toggle">
+                  <input type="checkbox" id="smooth-sleeves-toggle" checked> Smooth sleeves
+                </label>
+              </div>
+            </div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Center Column: Avatar Stage Backdrop & Canvas -->
+      <main class="dressing-stage stage" aria-label="Fitting Stage">
+        <div class="stage-figure">
+          <div class="stage-toolbar" id="stage-toolbar">
+            <label class="fit-labels-switch" style="display:flex; align-items:center; gap:6px; cursor:pointer; user-select:none; margin:0;">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.75"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg>
+              <input type="checkbox" id="fit-labels-toggle" checked style="cursor:pointer; accent-color:var(--accent);">
+              <span>Fit labels</span>
+            </label>
+          </div>
+          <canvas id="avatar-canvas" aria-label="Digital Dressing Room"></canvas>
+          <div id="fit-map-tooltip" class="fit-map-tooltip" hidden></div>
+        </div>
+      </main>
+      <!-- Right Column: what to do, in order -->
+      <section class="dressing-catalog profile-steps" aria-label="Profile steps">
+        <div class="catalog-header"><h2>Your profile</h2></div>
+        <ol class="step-list">
+          <li id="step-avatar" class="step"><span class="step-mark">1</span><div><strong>Avatar</strong><p class="text-sm muted" id="step-avatar-text">Make it in the Gemini app and upload the picture.</p></div></li>
+          <li id="step-body" class="step"><span class="step-mark">2</span><div><strong>Body measurements</strong><p class="text-sm muted" id="step-body-text">Enter height and weight, add two photos, then check the numbers.</p></div></li>
+          <li id="step-go" class="step"><span class="step-mark">3</span><div><strong>Try clothes on</strong>
+            <p class="text-sm muted" id="step-go-text">Finish steps 1 and 2 first.</p>
+            <a class="btn btn-primary" id="go-dressing-btn" href="dressing.html" aria-disabled="true" style="display:block;text-align:center;margin-top:8px;">Go to the dressing room</a></div></li>
+        </ol>
+</section>
+      <div hidden>
+
+      <!-- Right Column: Wardrobe Collection -->
+      <section class="dressing-catalog" aria-label="Wardrobe Collection">
+        <div class="catalog-header">
+          <h2>Wardrobe Collection</h2>
+        </div>
+        <div class="tabs catalog-tabs" role="tablist" style="margin-bottom:12px">
+          <button type="button" class="tab is-active" id="cat-tab-outerwear" role="tab" data-category="outerwear" aria-selected="true">Outerwear</button>
+          <button type="button" class="tab" id="cat-tab-tops" role="tab" data-category="tops" aria-selected="false">Tops</button>
+        </div>
+        <div id="catalog-grid" class="catalog-grid">
+          <!-- Populated by JS -->
+        </div>
+      </section>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="js/core/authBar.js"></script>
+  <script type="module" src="js/pages/dressing.js?v=20261228j"></script>
+</body>
+</html>

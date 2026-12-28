@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 560" width="520" height="560" font-family="system-ui, sans-serif">
+  <title>Side photo: how to stand</title>
+  <rect width="520" height="560" fill="#F8FAFC"/>
+  <text x="20" y="30" font-size="20" font-weight="700" fill="#0F172A">SIDE photo</text>
+  <rect x="20" y="50" width="250" height="490" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="2"/>
+  <line x1="20" y1="80" x2="270" y2="80" stroke="#2E8B57" stroke-width="2" stroke-dasharray="6 4"/>
+  <line x1="20" y1="510" x2="270" y2="510" stroke="#2E8B57" stroke-width="2" stroke-dasharray="6 4"/>
+  <!-- person seen from the left side, looking left (centre x = 145) -->
+  <g fill="#64748B" stroke="#475569" stroke-width="1.5">
+    <circle cx="145" cy="104" r="22"/>
+    <rect x="140" y="124" width="14" height="14"/>
+    <path d="M127 142 Q121 190 128 222 Q131 250 124 292 L168 292 Q172 250 166 222 Q176 180 163 142 Z"/>
+    <path d="M126 292 L168 292 L158 492 L132 492 Z"/>
+    <ellipse cx="136" cy="498" rx="30" ry="6"/>
+  </g>
+  <!-- arm hanging straight down, INSIDE the body depth (dashed = the arm in front of the torso) -->
+  <line x1="146" y1="152" x2="146" y2="318" stroke="#334155" stroke-width="15" stroke-linecap="round" opacity="0.85"/>
+  <circle cx="146" cy="326" r="9" fill="#334155" opacity="0.85"/>
+  <!-- direction -->
+  <path d="M110 104 l-18 0 m6 -6 l-6 6 l6 6" stroke="#0F172A" stroke-width="2" fill="none"/>
+  <text x="58" y="92" font-size="11" fill="#0F172A">look ahead</text>
+  <g fill="#2E8B57" font-size="13" font-weight="600">
+    <text x="280" y="76">&#8805; 5 % free space above the head</text>
+    <text x="280" y="528">&#8805; 5 % free space under the feet</text>
+  </g>
+  <g fill="#0F172A" font-size="14">
+    <text x="285" y="150" font-weight="700">Do</text>
+    <text x="285" y="172">&#10003; turn fully sideways: one shoulder</text>
+    <text x="298" y="190">exactly behind the other</text>
+    <text x="285" y="212">&#10003; arms hang straight down, relaxed,</text>
+    <text x="298" y="230">NOT forward and NOT backward</text>
+    <text x="285" y="252">&#10003; stand tall, normal breathing,</text>
+    <text x="298" y="270">do not pull the belly in</text>
+    <text x="285" y="292">&#10003; feet together, whole body in frame</text>
+    <text x="285" y="314">&#10003; same clothes, same place, same</text>
+    <text x="298" y="332">camera distance as the front photo</text>
+    <text x="285" y="372" font-weight="700" fill="#D1344B">Do not</text>
+    <text x="285" y="394" fill="#D1344B">&#10007; half turned (3/4 view)</text>
+    <text x="285" y="416" fill="#D1344B">&#10007; arms stretched forward or back</text>
+    <text x="285" y="438" fill="#D1344B">&#10007; leaning, hunched, camera tilted</text>
+  </g>
+</svg>

@@ -1,5 +1,6 @@
 import { generateAvatar, loadGeminiApiKey, PROMPT as AVATAR_PROMPT } from '../core/avatarGen.js';
 import { getMe } from '../core/api.js';
+import { measureBody, maskFromFloat, maskContrast, CONFIG as BODY_MEASURE_CONFIG } from '../core/bodyMeasure.js';
 import { getProfile, patchProfile, uploadAvatar, deleteServerAvatar, fetchAvatarDataUrl, bodyFromProfile, cacheOwnerChanged } from '../core/profileStore.js';
 import { checkPhoto } from '../core/photoCheck.js';
 import { validateGeminiOutput } from '../core/geminiValidate.js';
@@ -69,6 +70,9 @@ function computeVisualEase(zone) {
 }
 
 // --- State Management ---
+// 'profile' = profile.html (make the avatar, measurements); otherwise the dressing room (guests: demo models, users: their own avatar).
+const PAGE = document.body?.dataset?.page === 'profile' ? 'profile' : 'dressing';
+
 const state = {
   db: null,
   me: { authenticated: false, features: {} }, // who is logged in (GET /api/me/)
@@ -409,7 +413,17 @@ async function init() {
   state.apiKeyLoaded = await loadGeminiApiKey();
 
   // Who is logged in? Decides what the "Your Model" card offers and loads the profile avatar + measurements.
-  await syncWithAccount();
+  try {
+    await syncWithAccount();
+  } catch (err) {                 // a profile problem must never keep the dressing room from opening
+    console.error('syncWithAccount failed:', err);
+    showMessage('Could not load your profile: ' + (err.message || err), true);
+  }
+
+  if (PAGE === 'profile' && !state.me.authenticated) {
+    window.location.replace('/login.html?next=/profile.html');   // the profile belongs to an account
+    return;
+  }
 
   // Show dev section if ?dev=1
   if (DEV_MODE) {
@@ -418,7 +432,8 @@ async function init() {
   }
 
   // Load saved avatar
-  const savedAvatar = await getAvatarFromDb();
+  let savedAvatar = await getAvatarFromDb();
+  if (savedAvatar && PAGE === 'profile' && !state.avatarIsMine) savedAvatar = null;   // a cached demo model is not the user's avatar
   if (savedAvatar) {
     state.avatar = savedAvatar;
     // Upgrade existing stored avatar so shoulder measurement reflects real outer shoulder edge (not joint centres)
@@ -453,6 +468,12 @@ async function init() {
     await renderStage();
   } else {
     showFlowState('upload');
+  }
+
+  if (PAGE === 'profile') {
+    setupEventListeners();
+    updateProfileSteps();
+    return;
   }
 
   // Load fit rules for fit engine
@@ -520,6 +541,42 @@ function showFlowState(stateName) {
   if (stateName === 'measurements') buildMeasurementsForm();
 
   showMessage('', false);
+  updateProfileSteps();
+}
+
+/** Profile page: tick the steps, show the photo-measure card, unlock the way to the dressing room. */
+/** Profile page: the numbers appear only after measuring (or when the user chooses to type them / already has saved ones). */
+function clearResultFields() {
+  for (const f of MEASUREMENT_FIELDS) {
+    const el = document.getElementById(`m-${f.key}`);
+    if (el) { el.value = ''; el.style.borderColor = ''; el.title = ''; }
+  }
+  document.getElementById('estimate-banner')?.setAttribute('hidden', '');
+}
+
+function revealResults() {
+  const box = document.getElementById('measure-results');
+  if (box) box.hidden = false;
+}
+
+function updateProfileSteps() {
+  if (PAGE !== 'profile') return;
+  const hasAvatar = !!(state.avatar && state.avatarIsMine);
+  const body = loadBody();
+  const hasBody = !!(body && body.measurements && hasAvatar);
+  const mark = (id, done) => document.getElementById(id)?.classList.toggle('is-done', done);
+  mark('step-avatar', hasAvatar); mark('step-body', hasBody); mark('step-go', hasAvatar && hasBody);
+  const text = (id, t) => { const el = document.getElementById(id); if (el) el.textContent = t; };
+  text('step-avatar-text', hasAvatar ? 'Saved in your profile. Replace it any time with "New Photo".' : 'Make it in the Gemini app and upload the picture.');
+  text('step-body-text', hasBody ? 'Saved. Change them with "Edit", or measure again from photos.' : hasAvatar ? 'Enter height and weight, add two photos, then check the numbers.' : 'After the avatar.');
+  text('step-go-text', hasAvatar && hasBody ? 'Your avatar will be waiting for you there.' : 'Finish steps 1 and 2 first.');
+  const go = document.getElementById('go-dressing-btn');
+  if (go) go.setAttribute('aria-disabled', String(!(hasAvatar && hasBody)));
+  const heightInput = document.getElementById('bm-height');
+  if (heightInput && !heightInput.value && body?.measurements?.height) heightInput.value = body.measurements.height;
+  const weightInput = document.getElementById('bm-weight');
+  if (weightInput && !weightInput.value && body?.weight) weightInput.value = body.weight;
+  if (hasBody) revealResults();
 }
 
 // Downscale image so longest side <= maxPx (default 1600). Returns dataUrl.
@@ -559,6 +616,9 @@ function setupEventListeners() {
   if (copyPromptBtn) copyPromptBtn.addEventListener('click', handleCopyPrompt);
   const manualAvatarBtn = document.getElementById('manual-avatar-btn');
   if (manualAvatarBtn) manualAvatarBtn.addEventListener('click', handleManualAvatarUpload);
+
+  const bmBtn = document.getElementById('bm-run-btn');
+  if (bmBtn) bmBtn.addEventListener('click', handleMeasureFromPhotos);
 
   // Use photo direct (no AI / skip Gemini)
   const useDirectBtn = document.getElementById('use-photo-direct-btn');
@@ -664,16 +724,19 @@ function setupEventListeners() {
     });
   }
 
+  document.getElementById('bm-manual-link')?.addEventListener('click', () => { clearResultFields(); const h = parseFloat(document.getElementById('bm-height')?.value); if (h) document.getElementById('m-height').value = h; revealResults(); document.getElementById('measure-results')?.scrollIntoView({ block: 'start' }); });
   // Measurements form: save
   const saveMeasurementsBtn = document.getElementById('save-measurements-btn');
   if (saveMeasurementsBtn) saveMeasurementsBtn.addEventListener('click', handleSaveMeasurements);
 
   // Ready state buttons
   const editMeasurementsBtn = document.getElementById('edit-measurements-btn');
-  if (editMeasurementsBtn) editMeasurementsBtn.addEventListener('click', () => showFlowState('measurements'));
+  // On the dressing room the user's OWN avatar and measurements are edited on the profile page.
+  const toProfile = () => PAGE === 'dressing' && state.me.authenticated && state.avatarIsMine;
+  if (editMeasurementsBtn) editMeasurementsBtn.addEventListener('click', () => { if (toProfile()) window.location.assign('profile.html'); else showFlowState('measurements'); });
 
   const newPhotoBtn = document.getElementById('new-photo-btn');
-  if (newPhotoBtn) newPhotoBtn.addEventListener('click', () => showFlowState('upload'));
+  if (newPhotoBtn) newPhotoBtn.addEventListener('click', () => { if (toProfile()) window.location.assign('profile.html'); else showFlowState('upload'); });
 
   const deleteBtn = document.getElementById('delete-avatar-btn');
   if (deleteBtn) deleteBtn.addEventListener('click', handleDeleteAvatar);
@@ -1196,7 +1259,7 @@ function buildMeasurementsForm() {
   // The user's own choice in the select wins (also when editing saved measurements); otherwise the saved body, else female.
   const gender = (genderSel && genderSel.dataset.touched) ? genderSel.value
     : (body ? body.gender : 'female');
-  let measurements = body ? body.measurements : DEFAULT_MEASUREMENTS[gender];
+  let measurements = body ? body.measurements : (PAGE === 'profile' ? {} : DEFAULT_MEASUREMENTS[gender]);   // a new profile starts empty: no invented numbers
 
   // New photo: pre-fill with values estimated from the photo; the user must confirm them.
   let estimate = null;
@@ -1306,7 +1369,8 @@ function handleSaveMeasurements() {
   state.estimateHeight = null;
 
   // Save
-  saveBody({ gender, measurements });
+  const weightKg = parseFloat(String(document.getElementById('bm-weight')?.value || '').replace(',', '.'));   // kept for the planned trained model; not used in the maths yet
+  saveBody({ gender, measurements, weight: weightKg >= 30 && weightKg <= 250 ? weightKg : null });
   syncMeasurementsToProfile(gender, measurements);
   if (genderSelect) delete genderSelect.dataset.touched; // saved: the saved body is the truth again
 
@@ -1365,6 +1429,8 @@ function handleSaveMeasurements() {
 
 // Update the Ready state UI with current stats
 function updateReadyUI() {
+  const delBtn = document.getElementById('delete-avatar-btn');   // deleting the own avatar is done on the profile page
+  if (delBtn) delBtn.hidden = PAGE === 'dressing' && state.me.authenticated && state.avatarIsMine;
   const summaryHeightEl = document.getElementById('summary-height') || document.getElementById('readout-height');
   const measContainer = document.getElementById('readout-measurements');
   const body = loadBody();
@@ -2023,9 +2089,12 @@ function applyUploadMode() {
   const guest = !state.me.authenticated;
   const aiOn = !!state.me.features.avatarAi;
   const show = (id, visible) => { const el = document.getElementById(id); if (el) el.hidden = !visible; };
+  const onProfile = PAGE === 'profile';
   show('upload-guest-block', guest);
-  show('upload-manual-block', !guest && !aiOn);
-  show('upload-photo-block', !guest && aiOn);
+  show('upload-profile-block', !guest && !onProfile);          // dressing room: "make your avatar on the profile page"
+  show('upload-manual-block', !guest && onProfile && !aiOn);
+  show('upload-photo-block', !guest && onProfile && aiOn);
+  if (onProfile) document.querySelector('.demo-models')?.setAttribute('hidden', '');   // demo models are for the dressing room
   const note = document.getElementById('upload-privacy-note');
   if (note) {
     note.hidden = guest;
@@ -2087,7 +2156,7 @@ async function handleManualAvatarUpload() {
     state.avatar.serverUrl = profile.avatar.url;
     await saveAvatarToDb(state.avatar);
     if (input) input.value = '';
-    state.estimateFromPhoto = true;      // new picture = maybe new proportions: ask for (estimated) measurements again
+    state.estimateFromPhoto = false;     // no guessing from the avatar picture: the numbers come from the two-photo measurement or are typed
     showFlowState('measurements');
   } catch (err) {
     showFlowState('upload');
@@ -2098,11 +2167,77 @@ async function handleManualAvatarUpload() {
 }
 
 /** Saves the measurements form to the profile (only when the avatar on screen is the user's own). Failure is shown, not fatal. */
+/** Remember the photo result only for the values the user left untouched: those are marked source "photo" in the profile. */
+function photoMeasureMeta(saved) {
+  const pm = state.photoMeasure;
+  if (!pm) return null;
+  const confidence = {};
+  for (const [key, value] of Object.entries(pm.values)) if (saved[key] === value) confidence[key] = pm.confidence[key] || 'medium';
+  state.photoMeasure = null;
+  return Object.keys(confidence).length ? { source: 'photo', confidence } : null;
+}
+
+/** "Measure from 2 photos": MediaPipe on both photos here in the browser, bodyMeasure.js does the maths, the form is filled. */
+async function handleMeasureFromPhotos() {
+  const status = document.getElementById('bm-status');
+  const btn = document.getElementById('bm-run-btn');
+  const say = (html, isError) => { if (status) { status.hidden = !html; status.innerHTML = html; status.style.borderLeftColor = isError ? 'var(--color-error, #EF4444)' : ''; } };
+  const files = [document.getElementById('bm-front')?.files?.[0], document.getElementById('bm-side')?.files?.[0]];
+  const heightCm = parseFloat(String(document.getElementById('bm-height')?.value || document.getElementById('m-height')?.value || '').replace(',', '.'));
+  if (!files[0] || !files[1]) return say('Choose BOTH photos: front and side.', true);
+  if (files.some((f) => (f.type && !/^image\/(jpeg|png|webp)$/.test(f.type)) || f.size > 10 * 1024 * 1024)) return say('Photos must be JPG, PNG or WebP, up to 10 MB each.', true);
+  if (btn) { btn.disabled = true; btn.textContent = 'Measuring…'; }
+  say('Reading the photos…');
+  try {
+    const landmarker = await getPoseLandmarker();
+    const views = [];
+    const extra = [];
+    for (const file of files) {
+      const img = await loadImage(await downscaleImage(await fileToDataUrl(file), 1280));
+      const res = landmarker.detect(img);
+      if (!res.landmarks?.length) throw new Error('No person found in one of the photos.');
+      if (res.landmarks.length > 1) throw new Error('More than one person in a photo: only you should be in the picture.');
+      const m = res.segmentationMasks?.[0];
+      if (!m) throw new Error('Could not outline the body in a photo.');
+      const mask = maskFromFloat(m.getAsFloat32Array(), m.width, m.height);
+      try { m.close(); } catch (_) {}
+      const c = document.createElement('canvas'); c.width = mask.width; c.height = mask.height;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      if (maskContrast(ctx.getImageData(0, 0, c.width, c.height).data, mask) < BODY_MEASURE_CONFIG.minContrast) extra.push('The background is too similar to your clothes or skin: the outline may be wrong. A plain, contrasting background works best.');
+      views.push({ landmarks: res.landmarks[0], mask });
+    }
+    const r = measureBody({ front: views[0], side: views[1], heightCm, allowEdgeTouch: !!document.getElementById('bm-allow-edge')?.checked });
+    if (r.errors.length) return say(r.errors.map((e) => '❌ ' + e).join('<br>'), true);
+    clearResultFields();   // only what was measured is filled in; the rest stays empty for the user
+    revealResults();
+    const heightField = document.getElementById('m-height');
+    if (heightField) heightField.value = heightCm;
+    for (const [key, value] of Object.entries(r.measurements)) {
+      const input = document.getElementById(`m-${key}`);
+      if (!input) continue;
+      input.value = value;
+      input.style.borderColor = r.confidence[key] === 'low' ? '#D1344B' : '#E08A1E';
+      input.title = `Measured from your photos (confidence: ${r.confidence[key] || 'medium'}). Check with a tape measure.`;
+    }
+    state.photoMeasure = { values: r.measurements, confidence: r.confidence };
+    const lines = ['Filled in: ' + Object.entries(r.measurements).map(([k, v]) => `${k} ${v} cm`).join(', ') + '.', ...extra, ...r.warnings, 'If you change your height, measure again.'];
+    say(lines.join('<br>'), false);
+  } catch (err) {
+    say('❌ ' + (err.message || err), true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Measure'; }
+  }
+}
+
 function syncMeasurementsToProfile(gender, measurements) {
   if (!state.me.authenticated || !state.avatarIsMine) return;
   const payload = {};
   for (const field of MEASUREMENT_FIELDS) payload[field.key] = measurements[field.key] ?? null; // an emptied optional field is removed
-  patchProfile({ gender, measurements: payload }).catch((err) => {
+  const changes = { gender, measurements: payload };
+  const meta = photoMeasureMeta(measurements);
+  if (meta) changes.measurementsMeta = meta;
+  patchProfile(changes).catch((err) => {
     showMessage(`Saved on this device, but not in your profile: ${err.message}`, true);
   });
 }

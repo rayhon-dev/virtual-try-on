@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 560" width="520" height="560" font-family="system-ui, sans-serif">
+  <title>Front photo: how to stand</title>
+  <rect width="520" height="560" fill="#F8FAFC"/>
+  <text x="20" y="30" font-size="20" font-weight="700" fill="#0F172A">FRONT photo</text>
+  <!-- the picture frame -->
+  <rect x="20" y="50" width="250" height="490" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="2"/>
+  <!-- free space top / bottom -->
+  <line x1="20" y1="80" x2="270" y2="80" stroke="#2E8B57" stroke-width="2" stroke-dasharray="6 4"/>
+  <line x1="20" y1="510" x2="270" y2="510" stroke="#2E8B57" stroke-width="2" stroke-dasharray="6 4"/>
+  <!-- person (centre x = 145) -->
+  <g fill="#64748B" stroke="#475569" stroke-width="1.5">
+    <circle cx="145" cy="104" r="22"/>
+    <rect x="137" y="124" width="16" height="14" fill="#64748B"/>
+    <path d="M104 142 Q145 132 186 142 L181 190 L172 245 L186 292 L104 292 L118 245 L109 190 Z"/>
+    <path d="M104 292 L145 292 L141 492 L120 492 Z"/>
+    <path d="M147 292 L186 292 L170 492 L150 492 Z"/>
+    <ellipse cx="128" cy="498" rx="14" ry="6"/><ellipse cx="164" cy="498" rx="14" ry="6"/>
+  </g>
+  <!-- arms: ~18 degrees away from the body -->
+  <g stroke="#64748B" stroke-width="17" stroke-linecap="round" fill="none">
+    <line x1="100" y1="150" x2="62" y2="300"/><line x1="190" y1="150" x2="228" y2="300"/>
+  </g>
+  <circle cx="60" cy="312" r="10" fill="#64748B"/><circle cx="230" cy="312" r="10" fill="#64748B"/>
+  <!-- annotations -->
+  <g fill="#2E8B57" font-size="13" font-weight="600">
+    <text x="280" y="76">&#8805; 5 % free space above the head</text>
+    <text x="280" y="528">&#8805; 5 % free space under the feet</text>
+  </g>
+  <g fill="#0F172A" font-size="14">
+    <text x="285" y="150" font-weight="700">Do</text>
+    <text x="285" y="172">&#10003; whole body, head to feet</text>
+    <text x="285" y="194">&#10003; face the camera, stand tall</text>
+    <text x="285" y="216">&#10003; shoulders level</text>
+    <text x="285" y="238">&#10003; arms ~15&#8211;20&#176; away from the</text>
+    <text x="298" y="256">body: a visible gap at the waist</text>
+    <text x="285" y="278">&#10003; feet close together</text>
+    <text x="285" y="300">&#10003; tight clothes, plain background</text>
+    <text x="285" y="322">&#10003; camera at waist height, level,</text>
+    <text x="298" y="340">2&#8211;3 m away (phone upright)</text>
+    <text x="285" y="372" font-weight="700" fill="#D1344B">Do not</text>
+    <text x="285" y="394" fill="#D1344B">&#10007; feet or head touching the edge</text>
+    <text x="285" y="416" fill="#D1344B">&#10007; arms pressed to the body</text>
+    <text x="285" y="438" fill="#D1344B">&#10007; baggy clothes, coat, long hair down</text>
+    <text x="285" y="460" fill="#D1344B">&#10007; camera tilted (from above / below)</text>
+  </g>
+  <!-- the gap marker -->
+  <g stroke="#E08A1E" stroke-width="2" fill="none"><path d="M96 232 L72 232 M72 226 L72 238 M96 226 L96 238"/><path d="M194 232 L218 232 M218 226 L218 238 M194 226 L194 238"/></g>
+  <text x="26" y="224" font-size="12" font-weight="700" fill="#E08A1E">gap</text>
+  <text x="226" y="224" font-size="12" font-weight="700" fill="#E08A1E">gap</text>
+</svg>

@@ -21,11 +21,17 @@
 <body>
   <main class="auth-wrap card">
     <h1><b>Fit</b>Check</h1>
-    <p class="muted">Log in to keep your avatar and measurements in your profile.</p>
+    <p class="muted" id="auth-intro">Log in to keep your avatar and measurements in your profile.</p>
 
     <div class="auth-tabs" role="group" aria-label="Log in or register">
       <button type="button" class="btn btn-ghost" id="tab-login" aria-pressed="true">Log in</button>
       <button type="button" class="btn btn-ghost" id="tab-register" aria-pressed="false">Register</button>
+    </div>
+
+    <div id="auth-already" hidden>
+      <p id="auth-already-text"></p>
+      <button type="button" class="btn btn-primary" id="auth-logout" style="width:100%;">Log out and log in as administrator</button>
+      <p style="margin-top:12px;"><a href="dressing.html">Back to the dressing room</a></p>
     </div>
 
     <form id="auth-form" novalidate>

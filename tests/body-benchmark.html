@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Body measurement benchmark (baseline)</title>
+<style>
+  :root { --ink:#0F172A; --soft:#475569; --line:#E2E8F0; --bg:#F8F9FA; --bad:#D1344B; --good:#2E8B57; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui,sans-serif; color:var(--ink); background:var(--bg); padding:20px; max-width:980px; }
+  h1 { font-size:18px; margin:0 0 4px; } .muted { color:var(--soft); font-size:12px; }
+  fieldset { border:1px solid var(--line); border-radius:8px; background:#fff; margin:14px 0; padding:12px 14px; }
+  legend { font-size:12px; color:var(--soft); padding:0 4px; }
+  .row { display:flex; flex-wrap:wrap; gap:12px; } label { display:block; font-size:12px; color:var(--soft); }
+  input[type=text], input[type=number], select { height:32px; width:120px; padding:0 8px; border:1px solid var(--line); border-radius:6px; }
+  button { height:36px; padding:0 16px; border-radius:8px; border:1px solid var(--ink); background:var(--ink); color:#fff; font-weight:600; cursor:pointer; }
+  button.ghost { background:#fff; color:var(--ink); } button:disabled { opacity:.5; }
+  table { border-collapse:collapse; background:#fff; margin-top:8px; } th,td { border:1px solid var(--line); padding:5px 9px; text-align:right; } th:first-child,td:first-child { text-align:left; }
+  .bad { color:var(--bad); font-weight:600; } .good { color:var(--good); font-weight:600; }
+  #msg { margin:8px 0; white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<h1>Body measurement benchmark (ellipse method; v1 = arms merged, v2 = arms cut out)</h1>
+<p class="muted">Measure one person from a front + side photo and compare with a tape measure. The photos stay in this browser tab;
+only the numbers are kept (this browser's localStorage) and can be exported as JSON. Use the same people later to compare other methods.</p>
+
+<fieldset><legend>How to take the photos</legend><div class="row"><a href="../assets/pose-guides/front.svg" target="_blank"><img src="../assets/pose-guides/front.svg" style="height:340px" alt="front pose"></a><a href="../assets/pose-guides/side.svg" target="_blank"><img src="../assets/pose-guides/side.svg" style="height:340px" alt="side pose"></a></div></fieldset>
+
+<fieldset><legend>Person</legend>
+  <div class="row">
+    <div><label>Label (no real name needed)</label><input type="text" id="label" placeholder="p01"></div>
+    <div><label>Gender</label><select id="gender"><option value="female">female</option><option value="male">male</option></select></div>
+    <div><label>Height, cm</label><input type="number" id="height" step="0.5"></div>
+    <div><label>Weight, kg (kept for later methods)</label><input type="number" id="weight" step="0.5"></div>
+    <div><label>Clothes</label><select id="clothes"><option>tight</option><option>normal</option><option>loose</option></select></div>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <div><label>Front photo</label><input type="file" id="front" accept="image/*"></div>
+    <div><label>Side photo</label><input type="file" id="side" accept="image/*"></div>
+  </div>
+  <label style="margin-top:8px"><input type="checkbox" id="allow-edge"> Allow a photo where the head or feet touch the edge (cannot retake; the result is then marked "edge" and is a little too large)</label>
+</fieldset>
+
+<fieldset><legend>Tape measure (cm)</legend>
+  <div class="row">
+    <div><label>Shoulder (bone to bone, across the back)</label><input type="number" id="t-shoulder" step="0.5"></div>
+    <div><label>Chest (fullest part)</label><input type="number" id="t-chest" step="0.5"></div>
+    <div><label>Waist (narrowest)</label><input type="number" id="t-waist" step="0.5"></div>
+    <div><label>Hip (fullest part)</label><input type="number" id="t-hip" step="0.5"></div>
+  </div>
+</fieldset>
+
+<button id="run">Measure and add</button>
+<button id="export" class="ghost">Export JSON</button>
+<button id="clear" class="ghost">Clear all</button>
+<div id="msg" role="status"></div>
+<div id="out"></div>
+<h2 style="font-size:15px;margin-top:18px">Last photos: outline and measuring levels</h2>
+<p class="muted">Red tint = what the program thinks is the body. Lines = where chest (blue), waist (green) and hip (orange) are measured. W = width (front), D = depth (side), in cm.</p>
+<div id="debug" class="row"></div>
+
+<script type="module">
+import { FilesetResolver, PoseLandmarker } from '../lib/mediapipe/vision_bundle.mjs';
+import { measureBody, eraseArms, maskFromFloat, maskContrast, CONFIG } from '../js/core/bodyMeasure.js';
+
+const KEY = 'fitcheck.bodybench.v1', METHOD = 'ellipse-v2-armcut', KEYS = ['shoulder', 'chest', 'waist', 'hip'];
+const $ = (id) => document.getElementById(id);
+const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; } };
+const save = (rows) => localStorage.setItem(KEY, JSON.stringify(rows));
+const say = (t) => { $('msg').textContent = t; };
+
+let landmarker = null;
+async function getLandmarker() {
+  if (landmarker) return landmarker;
+  const vision = await FilesetResolver.forVisionTasks('../lib/mediapipe');
+  const opts = (delegate) => ({ baseOptions: { modelAssetPath: '../lib/mediapipe/pose_landmarker.task', delegate }, runningMode: 'IMAGE', numPoses: 2, outputSegmentationMasks: true });
+  try { landmarker = await PoseLandmarker.createFromOptions(vision, opts('GPU')); }
+  catch { landmarker = await PoseLandmarker.createFromOptions(vision, opts('CPU')); }
+  return landmarker;
+}
+
+function loadImage(file) {            // downscale to 1280 px like the dressing room does
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const s = Math.min(1, 1280 / Math.max(img.width, img.height));
+      const c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url); resolve(c);
+    };
+    img.onerror = () => reject(new Error('Cannot read ' + file.name));
+    img.src = url;
+  });
+}
+
+async function viewOf(file, lm) {
+  const canvas = await loadImage(file);
+  const res = lm.detect(canvas);
+  if (!res.landmarks?.length) throw new Error(`No person found in ${file.name}.`);
+  if (res.landmarks.length > 1) throw new Error(`More than one person in ${file.name}.`);
+  const m = res.segmentationMasks?.[0];
+  if (!m) throw new Error('No body outline for ' + file.name);
+  const mask = maskFromFloat(m.getAsFloat32Array(), m.width, m.height);
+  try { m.close(); } catch {}
+  const c = document.createElement('canvas'); c.width = mask.width; c.height = mask.height;
+  const ctx = c.getContext('2d', { willReadFrequently: true }); ctx.drawImage(canvas, 0, 0, c.width, c.height);
+  return { canvas, landmarks: res.landmarks[0], mask, contrast: maskContrast(ctx.getImageData(0, 0, c.width, c.height).data, mask) };
+}
+
+function render() {
+  const rows = load();
+  if (!rows.length) { $('out').innerHTML = ''; return; }
+  const stat = Object.fromEntries(KEYS.map((k) => [k, { sum: 0, n: 0, bias: 0 }]));
+  let html = `<table><tr><th>person</th><th>clothes</th>${KEYS.map((k) => `<th>${k}<br>pred / tape / err</th>`).join('')}</tr>`;
+  for (const r of rows) {
+    html += `<tr><td>${r.label || '-'} (${r.gender[0]}, ${r.heightCm} cm${r.weightKg ? ', ' + r.weightKg + ' kg' : ''})</td><td>${r.clothes}</td>`;
+    for (const k of KEYS) {
+      const p = r.predicted[k], t = r.tape[k];
+      if (p == null || t == null) { html += `<td>${p ?? '-'} / ${t ?? '-'}</td>`; continue; }
+      const e = p - t; stat[k].sum += Math.abs(e); stat[k].bias += e; stat[k].n++;
+      html += `<td class="${Math.abs(e) > 4 ? 'bad' : Math.abs(e) <= 2 ? 'good' : ''}">${p} / ${t} / ${e > 0 ? '+' : ''}${e.toFixed(1)}</td>`;
+    }
+    html += '</tr>';
+  }
+  html += `<tr><th>mean |error|</th><td></td>${KEYS.map((k) => `<th>${stat[k].n ? (stat[k].sum / stat[k].n).toFixed(1) + ' cm' : '-'}<br><span class="muted">bias ${stat[k].n ? (stat[k].bias / stat[k].n).toFixed(1) : '-'}</span></th>`).join('')}</tr></table>`;
+  $('out').innerHTML = html + `<p class="muted">${rows.length} people, method ${METHOD}. Green: within 2 cm, red: more than 4 cm off. Bias &gt; 0: the method measures too large.</p>`;
+}
+
+$('run').onclick = async () => {
+  const front = $('front').files[0], side = $('side').files[0], heightCm = parseFloat($('height').value);
+  if (!front || !side) return say('Choose BOTH photos.');
+  $('run').disabled = true; say('Working…');
+  try {
+    const lm = await getLandmarker();
+    const [fv, sv] = [await viewOf(front, lm), await viewOf(side, lm)];
+    const allowEdgeTouch = $('allow-edge').checked;
+    const r = measureBody({ front: fv, side: sv, heightCm, allowEdgeTouch });
+    if (r.errors.length) return say('Refused:\n- ' + r.errors.join('\n- '));
+    const tape = {}; for (const k of KEYS) { const v = parseFloat($('t-' + k).value); if (v > 0) tape[k] = v; }
+    const rows = load();
+    rows.push({
+      method: METHOD, at: new Date().toISOString(), label: $('label').value.trim(), gender: $('gender').value, heightCm,
+      weightKg: parseFloat($('weight').value) || null, clothes: $('clothes').value + (allowEdgeTouch && r.warnings.some((w) => /touch the edge/.test(w)) ? ' (edge)' : ''), files: [front.name, side.name],
+      predicted: r.measurements, confidence: r.confidence, tape, warnings: r.warnings,
+      contrast: [Math.round(fv.contrast), Math.round(sv.contrast)], details: r.details, config: JSON.parse(JSON.stringify(CONFIG)),
+    });
+    save(rows); render(); drawDebug([fv, sv], r.details);
+    say('Added. ' + r.warnings.filter((w) => !/Tight clothes/.test(w)).join(' '));
+  } catch (e) { say('Error: ' + e.message); }
+  finally { $('run').disabled = false; }
+};
+function drawDebug(views, details) {
+  const box = $('debug'); box.innerHTML = '';
+  const colors = { chest: '#2F6FDE', waist: '#2E8B57', hip: '#E08A1E' };
+  views.forEach((v, i) => {
+    const c = document.createElement('canvas'); c.width = v.canvas.width; c.height = v.canvas.height; c.style.height = '460px'; c.style.border = '1px solid #E2E8F0';
+    const ctx = c.getContext('2d'); ctx.drawImage(v.canvas, 0, 0);
+    const m = document.createElement('canvas'); m.width = v.mask.width; m.height = v.mask.height;
+    const mc = m.getContext('2d'), id = mc.createImageData(m.width, m.height);
+    const md = (i === 0 && details.frontMask) ? details.frontMask.data : v.mask.data;
+    for (let p = 0; p < md.length; p++) if (md[p]) { id.data[p * 4] = 220; id.data[p * 4 + 3] = 110; }
+    mc.putImageData(id, 0, 0); ctx.drawImage(m, 0, 0, c.width, c.height);
+    ctx.lineWidth = 3; ctx.font = 'bold 22px sans-serif';
+    for (const [k, d] of Object.entries(details.levels)) {
+      const y = (i === 0 ? d.frontY : d.sideY) * c.height; ctx.strokeStyle = ctx.fillStyle = colors[k];
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(c.width, y); ctx.stroke(); ctx.fillText(`${k} ${i === 0 ? 'W' : 'D'}=${i === 0 ? d.widthCm : d.depthCm}`, 6, y - 5);
+    }
+    box.appendChild(c);
+  });
+  const t = document.createElement('div');
+  t.innerHTML = '<table><tr><th>level</th><th>front W, cm</th><th>side D, cm</th></tr>' + Object.entries(details.levels).map(([k, d]) => `<tr><td>${k}</td><td>${d.widthCm}</td><td>${d.depthCm}</td></tr>`).join('') + '</table><p class="muted">Red tint in the FRONT picture is after the arms were cut out.</p>';
+  box.appendChild(t);
+}
+$('export').onclick = () => {
+  const blob = new Blob([JSON.stringify({ format: 'fitcheck-bodybench-v1', rows: load() }, null, 1)], { type: 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `bodybench-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+};
+$('clear').onclick = () => { if (confirm('Delete all saved results from this browser?')) { save([]); render(); } };
+render();
+</script>
+</body>
+</html>

@@ -112,9 +112,9 @@ export function validateMeasurements(rawValues, gender) {
 // ---------------------------------------------------------------------------
 
 /** Save the body. Returns true on success, false if the browser blocks storage. */
-export function saveBody({ gender, measurements }) {
+export function saveBody({ gender, measurements, weight }) {
   try {
-    const data = { version: 1, gender, measurements, savedAt: new Date().toISOString() };
+    const data = { version: 1, gender, measurements, weight: weight || null, savedAt: new Date().toISOString() };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); // JSON.stringify = json.dumps
     return true;
   } catch {
@@ -132,7 +132,8 @@ export function loadBody() {
 
     // Re-validate, so old or hand-edited data can never break the app.
     const { measurements, isValid } = validateMeasurements(data.measurements, data.gender);
-    return isValid ? { gender: data.gender, measurements } : null;
+    const weight = Number(data.weight);
+    return isValid ? { gender: data.gender, measurements, weight: weight >= 30 && weight <= 250 ? weight : null } : null;
   } catch {
     return null;
   }

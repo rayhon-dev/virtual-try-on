@@ -92,6 +92,7 @@ class FrontendServingTests(TestCase):
         self.assertEqual(self.client.get('/').status_code, 200)
         self.assertEqual(self.client.get('/dressing.html').status_code, 200)
         self.assertEqual(self.client.get('/login.html').status_code, 200)
+        self.assertEqual(self.client.get('/profile.html').status_code, 200)
         self.assertEqual(self.client.get('/js/core/api.js').status_code, 200)
         for path in ('/backend/db.sqlite3', '/backend/.env', '/.git/config', '/js/../backend/manage.py', '/README.md', '/nope.html'):
             self.assertEqual(self.client.get(path).status_code, 404, path)
@@ -101,7 +102,9 @@ class FrontendServingTests(TestCase):
         self.assertEqual(r.status_code, 302)
         self.assertTrue(r['Location'].startswith('/login.html'))
         self.client.force_login(User.objects.create_user('visitor', password='pw-for-tests-123'))
-        self.assertEqual(self.client.get('/admin.html').status_code, 302)
+        r = self.client.get('/admin.html')   # an ordinary user gets an explanation, never a redirect loop
+        self.assertEqual(r.status_code, 403)
+        self.assertContains(r, 'Admins only', status_code=403)
         self.client.force_login(User.objects.create_user('boss', password='pw-for-tests-123', is_staff=True))
         self.assertEqual(self.client.get('/admin.html').status_code, 200)
 
