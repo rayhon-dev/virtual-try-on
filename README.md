@@ -142,7 +142,7 @@ data/fitRules.json        fit rules (zones, target ranges, penalties)
 data/garments.json        old built-in catalog (only a source for `manage.py import_catalog`; the app reads the API)
 data/defaultCharts.json   size chart templates for the admin
 lib/mediapipe/            MediaPipe Tasks Vision + pose model (local)
-assets/garments/          built-in garment images
+assets/                  logo, demo avatars, mannequins, pose guides
 tests/                    unit tests (Node) + visual test pages
 tools/bodym/              training of the body-measurement model (Python)
 assets/mannequins/        standard mannequin images

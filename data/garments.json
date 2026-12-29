@@ -43,8 +43,6 @@
         "L": { "chest": 108, "waist": 102, "shoulder": 41.5, "sleeve": 61, "length": 53, "hem": 102 },
         "XL": { "chest": 114, "waist": 108, "shoulder": 43, "sleeve": 62, "length": 54.5, "hem": 108 }
       },
-      "image": "assets/garments/biker-jacket-women.png",
-      "texture": "assets/garments/biker-jacket-women-texture.jpg",
       "anchors": {
         "collarL": [372, 18],
         "collarR": [575, 18],
@@ -85,8 +83,6 @@
         "L": { "chest": 116, "waist": 110, "shoulder": 47.5, "sleeve": 64.5, "length": 64, "hem": 108 },
         "XL": { "chest": 122, "waist": 116, "shoulder": 49.5, "sleeve": 66, "length": 66, "hem": 114 }
       },
-      "image": "assets/garments/leather-jacket-men.png",
-      "texture": "assets/garments/leather-jacket-men-texture.jpg",
       "anchors": {
         "collarL": [262, 20],
         "collarR": [500, 110],
