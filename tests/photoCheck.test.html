@@ -22,7 +22,7 @@
 <body>
   <main class="test-page">
     <h1>Photo Pre-Flight Check Tests</h1>
-    <p class="muted">Validates <code>checkPhoto()</code> from <code>js/core/photoCheck.js</code> using canvas-modified copies of <code>assets/avatars2d/test-avatar.png</code>.</p>
+    <p class="muted">Validates <code>checkPhoto()</code> from <code>js/core/photoCheck.js</code> using canvas-modified copies of <code>assets/demo-avatars/avg-male.webp</code>.</p>
     <div class="summary" id="summary">Initializing MediaPipe PoseLandmarker…</div>
     <table>
       <thead>
@@ -101,12 +101,12 @@
           });
         }
 
-        summaryEl.textContent = 'Loading base image assets/avatars2d/test-avatar.png…';
+        summaryEl.textContent = 'Loading base image assets/demo-avatars/avg-male.webp…';
         const baseImg = new Image();
-        baseImg.src = '../assets/avatars2d/test-avatar.png';
+        baseImg.src = '../assets/demo-avatars/avg-male.webp';
         await new Promise((resolve, reject) => {
           baseImg.onload = resolve;
-          baseImg.onerror = () => reject(new Error('Failed to load test-avatar.png'));
+          baseImg.onerror = () => reject(new Error('Failed to load avg-male.webp'));
         });
 
         const origW = baseImg.width;

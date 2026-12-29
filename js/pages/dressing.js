@@ -817,10 +817,7 @@ function setupEventListeners() {
   const readyInput = document.getElementById('ready-photo-input');
   if (readyInput) readyInput.addEventListener('change', handleUploadReadyAvatar);
 
-  // Load test avatar button (dev)
   renderDemoModels();
-  const loadTestBtn = document.getElementById('load-test-avatar-btn');
-  if (loadTestBtn) loadTestBtn.addEventListener('click', handleLoadTestAvatar);
 
   // Debug fit toggle (dev)
   const debugFitToggle = document.getElementById('debug-fit-toggle');
@@ -2023,34 +2020,6 @@ async function handleLoadDemoModel(a, list) {
     handleAvatarError(err);
   } finally {
     buttons.forEach((x) => { x.disabled = false; });
-  }
-}
-
-// Handler for loading the local test avatar (assets/avatars2d/test-avatar.png)
-async function handleLoadTestAvatar() {
-  const testBtn = document.getElementById('load-test-avatar-btn');
-  try {
-    if (testBtn) {
-      testBtn.disabled = true;
-      testBtn.textContent = 'Loading...';
-    }
-    showMessage('Loading demo model...', false);
-
-    const response = await fetch('assets/avatars2d/test-avatar.png');
-    if (!response.ok) {
-      throw new Error(`Failed to load assets/avatars2d/test-avatar.png (${response.status} ${response.statusText}). Make sure the file exists.`);
-    }
-
-    const blob = await response.blob();
-    const dataUrl = await blobToDataUrl(blob);
-    await processAndStoreAvatar(dataUrl);
-  } catch (err) {
-    handleAvatarError(err);
-  } finally {
-    if (testBtn) {
-      testBtn.disabled = false;
-      testBtn.textContent = 'Use Demo Model';
-    }
   }
 }
 
