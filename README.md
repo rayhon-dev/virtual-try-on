@@ -134,18 +134,21 @@ js/core/photoMeasure.js   A4 detection, straightening, garment mask, measuring p
 js/core/cameraGuide.js    live-camera checks (sheet size, tilt, cut-off) and auto-capture counter
 js/core/chartBuilder.js   size chart tables from measured/known values
 js/core/trainingData.js   saves photo + corrected points as training data (IndexedDB), JSON export
-js/core/bodyMeasure.js    body measurements from front + side photos (pure maths, tunable CONFIG)
+js/core/bodyMeasure.js    body measurements from front + side photos (silhouette, checks, calls the model)
+js/core/bodyModel.js      trained ridge regression: silhouette widths/depths + height/weight/gender -> chest/waist/hip/shoulder
+js/core/bodyModelData.js  GENERATED coefficients of that model (tools/bodym/export_js.py), do not edit by hand
+js/core/chartCalibration.js  size chart length/shoulder made to agree with the garment photo (at load time)
+js/core/fitMetrics.js     try-on quality metrics (hem, collar, shoulder, sleeve errors in cm) for tests/tryon-grid.html
 js/core/storage.js        body measurements (fields, validation, localStorage)
 js/core/data.js           JSON loading
 js/ui/catalogPanel.js     catalog helpers
 data/fitRules.json        fit rules (zones, target ranges, penalties)
-data/garments.json        old built-in catalog (only a source for `manage.py import_catalog`; the app reads the API)
+data/garments.json        old built-in catalog without pictures (size charts used by the fit-engine tests and `manage.py import_catalog`; the app reads the API)
 data/defaultCharts.json   size chart templates for the admin
 lib/mediapipe/            MediaPipe Tasks Vision + pose model (local)
-assets/                  logo, demo avatars, mannequins, pose guides
+assets/                   logo, demo avatars (6 standard avatars), mannequins, pose guides
 tests/                    unit tests (Node) + visual test pages
 tools/bodym/              training of the body-measurement model (Python)
-assets/mannequins/        standard mannequin images
 ```
 
 Storage: garments, profiles and avatars live on the server (SQLite + `backend/media`, `backend/private_media`).
@@ -235,6 +238,12 @@ Also: the hem target of the test metric counts from the shoulder-joint line (cha
 shoulder comes from the photo anchors, the collar centre is measured between the collar's two ends, and the garment width
 below the armpit follows the avatar body (never narrower, at most +12 %). The avatar's own T-shirt is hidden within 8 cm of the garment.
 Check with `tests/tryon-grid.html` (hem error went from 10-15 cm to under 1 cm on 6 avatars x 2 garments).
+Collar and hem (29 Dec 2026): (1) the garment is rotated by the shoulder-line angle only at the shoulders and fades to no rotation at hip level,
+so the hem hangs level on avatars with uneven shoulders (sleeves keep the full angle). (2) The size factor (XXL vs the reference size) is damped
+to 30 % around the neck, so the neck opening is not stretched sideways on big sizes. (3) The collar top is read from the garment image and, if it
+stands higher than a person's collar would (crew neck: at most ~4.5 cm above the shoulder joints, stand collar: 60 % of the way to the mouth), the
+whole neck area is moved down with its shape kept (`collarDropCm`, at most 6 cm; the console prints `[collar]` numbers). (4) On a long jacket the
+sleeve/torso boundary may not run inside the garment's own hem edge (hem corners were rounded like a sleeve). Not yet confirmed on all garments by eye.
 Known open: sleeve gap ~5.5 cm on the pink sweater (probably its wide sleeve design), best-size label "XL too big" on the plus avatar,
 short-sleeve cuff anchors.
 Cleanup (29 Dec 2026): the old non-template "warp" drawing path (~420 lines of `dressing.js`) was removed, every garment is drawn by the
@@ -244,17 +253,25 @@ and the waist zone is skipped when the size chart is `estimated` (the waist of s
 
 ## Body measurements: trained model (29 Dec 2026)
 
-The two-photo measurement now uses a ridge regression trained on the public BodyM dataset (silhouettes + height + weight + gender -> tape
-measurements) instead of the ellipse formula. On BodyM test people the mean error is about 2.2-3.8 cm for chest/waist/hip and 0.8 cm
-for the shoulders (the ellipse formula: 6-11 cm). It is NOT yet checked on real phone photos: do that with `tests/body-benchmark.html`.
-Pipeline (Python, `.venv-ml` with numpy + pillow; data in `data/bodym/`, not in git):
+The two-photo measurement uses a ridge regression trained on the public BodyM dataset (silhouettes + height + weight + gender -> tape
+measurements) instead of the ellipse formula (width x depth at one row -> circumference, error 6-11 cm). One small formula per gender and
+measurement (chest, waist, hip, shoulder); inputs: body width (front) and depth (side) in cm at 19 heights (20-56 % of the height below the head top)
+plus height, weight and BMI; the coefficients are in `js/core/bodyModelData.js` (about 11 KB). **Nothing is trained in the browser or per user**:
+training ran once (Python); the app only evaluates the formula (milliseconds, photos never leave the browser).
+On BodyM test people the mean error is about 2.2-3.8 cm for chest/waist/hip and 0.8 cm for the shoulders.
+**Real phone photos (2 women, 29 Dec 2026):** chest and shoulder good; the model pulls toward the average, so waist/hip of a slim person came out about
++6 cm wider and of a fuller person 6-7 cm narrower. Arm and torso length are not predicted by the model (rough formulas, low confidence).
+No correction coefficient yet (errors have opposite signs): measure 8-14 more people (height, weight, tape chest/waist/hip/shoulder) first and
+compare with `tests/body-benchmark.html`.
+Pipeline (Python, `.venv-ml` with numpy + pillow; BodyM in `data/bodym/`, NOT in git: ~146 MB, listed in `.gitignore`):
 `tools/bodym/extract.py` -> `fit.py` -> `export_js.py` (writes `js/core/bodyModelData.js`); `make_fixture.py` + `tests/bodyModel.test.mjs`
-check that the browser code gives the same numbers as Python. BodyM: https://github.com/amazon-science/body-measurement (see its license).
+check that the browser code gives the same numbers as Python. BodyM: https://github.com/amazon-science/body-measurement (check its license before redistributing).
+The side photo is accepted when one landmark of each left/right pair is visible (the far side is hidden in a pure profile).
 
 ## Body measurements from two photos (first version)
 
 The profile page has no automatic guess from the avatar picture any more: the measurement form starts empty and is filled either by hand or
-by "Measure from 2 photos". (The old single-picture estimate, `estimateMeasurementsFromPhoto` in `dressing.js`, is still used for demo models.)
+by "Measure from 2 photos". (The old single-picture estimate, `estimateMeasurementsFromPhoto` in `dressing.js`, is still used for demo models.) The "Use Demo Model" button and `assets/avatars2d` were removed (the 6 standard avatars replace them).
 On a first real test the old avatar estimate was 3-4 cm off, the first two-photo version up to 15-27 cm off (arms merged with the torso);
 the arm-cutting version (v2) has not been measured yet. Use `tests/body-benchmark.html` to compare predictions with a tape measure.
 
@@ -265,16 +282,31 @@ shoulder width. It refuses photos that are not full-body, not frontal / not side
 low contrast and arms merged with the torso. The photos never leave the browser; the numbers fill the form, the user corrects
 them, and the profile stores them with `source: photo` and a confidence per value.
 
-**Not calibrated yet.** Every tunable number is in `CONFIG` at the top of `bodyMeasure.js` (levels on the torso, per-key
-circumference coefficients, shoulder factor, thresholds). The maths is tested only on synthetic bodies
-(`tests/bodyMeasure.test.mjs`); confidence is never "high" until the coefficients are checked. To calibrate: measure 5-10 people with a
-tape measure, take the two photos, compare chest / waist / hip / shoulder, then adjust `circumferenceCoeff` and `levels`.
+The ellipse formula described here is the first version; it now runs only when the trained model is unavailable and in the benchmark page.
 
-## After the deadline (ideas, not done)
+## Next steps (planned, not done yet)
 
+**Quality of the try-on**
+- **Admin "Check fit" (first priority):** when a garment is saved, dress it automatically on ~8-15 standard avatars (the `tryon-grid` metrics), show a
+  contact sheet, compare the saved anchors with the picture (hem / collar / cuff points) and block publishing while a result is red. A person still
+  confirms the contact sheet: some defects (a flat collar) are fine by the numbers and wrong by eye.
+- **Avatar rules check on upload:** arms away from the body, level shoulders, tight white T-shirt, neck visible; ask for a new photo with the reason.
+- **More test avatars:** from 8 to 15-20 (different build, height, neck length, arm angle, skin colour, men and women) for `tests/tryon-grid.html`;
+  a change is accepted only if the whole grid stays within the limits (hem, collar, shoulder).
+- Regenerate the 6 standard avatars with the tight-white-T-shirt prompt; check the cuff anchors of short-sleeve garments (`checkAnchors` only repairs long sleeves).
+- Sleeve gap and cuff metrics on wide / drop-shoulder garments (today partly a metric question, not a drawing error).
 - Garment cutting: replace the colour heuristics by a clothes segmentation model (SegFormer-clothes, u2net_cloth_seg or SAM).
   Known small leftovers: a tiny dot at the sweater collar, a notch at a cuff; the hand brush fixes them. The newest edge rules
   (rim peeling, outline smoothing) were checked only on a pink sweater and a black T-shirt: test striped, denim, white and
   contrast-trim garments.
-- Calibrate the two-photo measurement (see above) and, if needed, move it from ellipse maths to a trained model.
+
+**Body measurements**
+- Measure 8-14 more people (height, weight, tape chest / waist / hip / shoulder), compare with `tests/body-benchmark.html`, then decide on a small
+  correction (tune on part of the people, check on the rest) or a retraining on phone silhouettes.
+- Learning over time: with the user's consent store only the 41 model inputs + the tape values they typed (no photos), retrain from time to time on the
+  server or locally; a new model replaces the old one only if it is better on people it never saw. The model is never trained in the user's browser.
+- Statistics without pictures: send only numbers (garment id, avatar type, hem / collar error) to see which garments often fail.
+
+**Production**
 - Deployment (HTTPS, real DB, Redis for throttling).
+
