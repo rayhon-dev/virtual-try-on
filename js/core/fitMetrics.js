@@ -138,11 +138,13 @@ export function neckCentre(alpha, W, H, midX, midY, pxCm, thr = THR) {
     for (let x = xa; x <= xb; x++) if (alpha[y * W + x] >= thr) { topY = y; break; }
   }
   if (topY == null) return null;
-  let sx = 0, n = 0;
-  for (let y = topY; y <= Math.min(yb, topY + 2); y++) {
-    for (let x = xa; x <= xb; x++) if (alpha[y * W + x] >= thr) { sx += x; n++; }
+  // Centre of the collar = middle between its left and right ends in the top 1.5 cm band. The old "mean x of the top
+  // 3 rows" was wrong for a wide round collar: if one side of the rim is a pixel higher, the mean jumps ~6 cm sideways.
+  let xmin = Infinity, xmax = -Infinity;
+  for (let y = topY; y <= Math.min(yb, topY + Math.max(2, Math.round(1.5 * pxCm))); y++) {
+    for (let x = xa; x <= xb; x++) if (alpha[y * W + x] >= thr) { if (x < xmin) xmin = x; if (x > xmax) xmax = x; }
   }
-  return n ? { centreErrCm: Math.abs(sx / n - midX) / pxCm, widthCm: null, mode: 'top' } : null;
+  return xmax >= xmin ? { centreErrCm: Math.abs((xmin + xmax) / 2 - midX) / pxCm, widthCm: null, mode: 'top' } : null;
 }
 
 /** Lowest garment row in the centre columns (midX +/- 5 cm), searching from midY down; y or null. */

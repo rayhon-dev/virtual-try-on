@@ -13,3 +13,7 @@ backend/private_media/
 backend/staticfiles/
 backend/.venv/
 **/__pycache__/
+
+# BodyM dataset + training artefacts (~146 MB on disk). Only data/bodym is ignored: the other data/*.json files are app data.
+data/bodym/
+.venv-ml/

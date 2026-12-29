@@ -186,9 +186,16 @@
             <div id="flow-measurements" class="flow-state" hidden>
               <!-- Profile page: height + weight + two photos first, the numbers come after -->
               <div id="photo-measure-card">
-                <h3 style="margin:0 0 4px;font-size:1rem;">1. Your height and weight</h3>
+                <h3 style="margin:0 0 4px;font-size:1rem;">1. About you</h3>
                 <div class="field"><label class="field-label" for="bm-height">Height, cm</label>
                   <input type="number" id="bm-height" class="text-input" min="140" max="210" step="0.5" placeholder="e.g. 165"></div>
+                <div class="field">
+                <label class="field-label" for="gender-select">Gender</label>
+                <select id="gender-select" class="text-input">
+                  <option value="female">Female</option>
+                  <option value="male">Male</option>
+                </select>
+              </div>
                 <div class="field"><label class="field-label" for="bm-weight">Weight, kg</label>
                   <input type="number" id="bm-weight" class="text-input" min="30" max="250" step="0.5" placeholder="e.g. 56"></div>
                 <h3 style="margin:14px 0 4px;font-size:1rem;">2. Two photos</h3>
@@ -210,13 +217,6 @@
               <div id="measure-results" hidden>
                 <h3 style="margin:10px 0 4px;font-size:1rem;">3. Your measurements</h3>
                 <p class="text-sm muted" style="margin-bottom:10px">Check them with a tape measure and correct what is off.</p>
-              <div class="field">
-                <label class="field-label" for="gender-select">Gender</label>
-                <select id="gender-select" class="text-input">
-                  <option value="female">Female</option>
-                  <option value="male">Male</option>
-                </select>
-              </div>
               <div id="estimate-banner" class="review-warning" hidden>
                 Values below are <strong>estimated from your photo</strong> using your height.
                 Change your height first, then check every value (a tape measure is best).
@@ -328,6 +328,6 @@
   </div>
 
   <script type="module" src="js/core/authBar.js"></script>
-  <script type="module" src="js/pages/dressing.js?v=20261228j"></script>
+  <script type="module" src="js/pages/dressing.js?v=20261229s"></script>
 </body>
 </html>

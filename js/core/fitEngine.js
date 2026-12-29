@@ -162,7 +162,11 @@ export function evaluateSize(body, garment, sizeName, preference, rules) {
 
   // Object.entries(obj) = dict.items()
   for (const [zoneName, zoneRule] of Object.entries(zoneRules)) {
-    const target = getTargetRange(zoneRule, preference);
+    let target = getTargetRange(zoneRule, preference);
+    // The shoulder of an ESTIMATED chart is a guess too (46-57 cm in the chart vs 32-44 cm on the photo of the same garment).
+    // "Shoulder too loose" was therefore made up for drop-shoulder / oversized garments that look right in the picture
+    // ("Too big" on the best size). A too-narrow shoulder is still reported; looseness is not penalised.
+    if (zoneName === 'shoulder' && garment.sizeChart === 'estimated') target = [target[0], 60];
 
     // Garments without long sleeves (short, none) skip sleeve evaluation (status "n/a", weight 0)
     // Python analogy: if zone_name == 'sleeve' and garment.get('sleeveType', 'long') != 'long':
@@ -178,6 +182,14 @@ export function evaluateSize(body, garment, sizeName, preference, rules) {
     // Belted / drawstring garments (a belted trench): the belt pulls the waist in, so the garment's flat waist
     // width says nothing about how it fits. Skip the zone like long coats skip the length.
     if (zoneName === 'waist' && garment.belted === true) {
+      zones.push({ zone: zoneName, target, status: STATUS.NA, weight: 0 });
+      continue;
+    }
+
+    // An ESTIMATED size chart (built from the chest by garment type, not read from the brand's table) has no real waist
+    // measurement: the waist is a guess derived from the chest. Judging a body's waist against a guess penalised every
+    // bigger size on slim-waisted bodies ("best size XL, too big 51/100"), so the zone is skipped like for belted garments.
+    if (zoneName === 'waist' && garment.sizeChart === 'estimated') {
       zones.push({ zone: zoneName, target, status: STATUS.NA, weight: 0 });
       continue;
     }

@@ -13,10 +13,14 @@ export const PROMPT =
   'Do not slim, reshape or retouch the body. ' +
   'The body width must stay exactly as in the photo: same shoulder width, bust, belly, waist, hip and thigh width, ' +
   'same arm thickness. If the person is plus-size, the result must be equally plus-size (this image is used for clothing sizes). ' +
-  'Pose: standing straight, facing the camera, front view; arms straight down and held about 15 degrees away from the body, ' +
-  'with a clear gap of background visible between each arm and the torso all the way from the armpit to the hand ' +
-  '(the arms must NOT touch the body or the hips); palms facing the thighs; feet hip-width apart, barefoot. ' +
-  'Clothing ONLY: a plain fitted white crew-neck short-sleeve T-shirt and plain matte black full-length leggings. ' +
+  'Pose: standing straight, facing the camera, front view; both arms held clearly AWAY from the body, about 20 degrees, ' +
+  'like a relaxed A-pose: at least 8 cm of plain background must be visible between each arm and the torso, all the way ' +
+  'from the armpit down to the hand. The hands must NOT touch the hips or the thighs. ' +
+  'Palms facing the thighs; feet hip-width apart, barefoot. ' +
+  'Clothing ONLY: a plain WHITE crew-neck short-sleeve T-shirt and plain matte black full-length leggings. ' +
+  'The T-shirt must be SKIN-TIGHT, like a second skin: it follows the exact outline of the body, with NO loose fabric, ' +
+  'no folds, no wrinkles and no extra width at the waist or hips, the short sleeves hug the upper arms, and the hem ends ' +
+  'exactly at the hip bone (it is not long and not baggy). Nothing at all sticks out beyond the body outline. ' +
   'No accessories, no jewellery, no bag, no glasses. ' +
   'Hair tied back so it does not cover the neck or shoulders. ' +
   'Plain light-grey seamless studio background, soft even front lighting, no strong shadows. ' +

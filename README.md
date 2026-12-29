@@ -143,11 +143,9 @@ data/garments.json        old built-in catalog (only a source for `manage.py imp
 data/defaultCharts.json   size chart templates for the admin
 lib/mediapipe/            MediaPipe Tasks Vision + pose model (local)
 assets/garments/          built-in garment images
-docs/                     personal notes (local only, git-ignored)
 tests/                    unit tests (Node) + visual test pages
-tools/                    import-catalog.mjs (publishing), model_api.py (3D experiment, optional)
+tools/bodym/              training of the body-measurement model (Python)
 assets/mannequins/        standard mannequin images
-assets/3d-test/           3D experiment outputs (not used by the app)
 ```
 
 Storage: garments, profiles and avatars live on the server (SQLite + `backend/media`, `backend/private_media`).
@@ -207,12 +205,10 @@ program suggested and what the admin corrected them to, plus how far each point 
 downloads everything as one JSON file (`fitcheck-keypoints-v1`) to train a keypoint model later. Back it up from time
 to time: clearing the browser data deletes it. Only keep garments whose points are correct.
 
-## 3D experiment (not part of the app)
+## Why 2D
 
-A 3D avatar + garment try-on was tried through an external model API (`tools/model_api.py`, viewer
-`tests/viewer3d.html`, outputs in `assets/3d-test/`). The API token is read only from the
-`MODEL_API_TOKEN` environment variable. Result: needs per-garment 3D generation, too slow/inconsistent for
-the catalog, so the app stays 2D.
+A 3D avatar + garment try-on was tried with an external model API: it needs per-garment 3D generation, which is too slow and
+inconsistent for the catalog, so the app stays 2D (the experiment files were removed on 29 Dec 2026).
 
 ## Limitations
 
@@ -227,9 +223,33 @@ the admin → multiple garments at once → mobile UI → bottoms → shop widge
 
 ## Publishing garments
 
-Garments are added by staff in `admin.html` and saved on the server; every user sees them at once. Moving old data:
-`tools/export-garments.html` (open it in the browser that holds the old IndexedDB garments) downloads `catalog-export.json`, then
-`cd backend && python manage.py import_catalog ~/Downloads/catalog-export.json ../data/garments.json`. Safe to re-run (same id = replaced).
+Garments are added by staff in `admin.html` and saved on the server; every user sees them at once.
+
+## Garment fit: chart agrees with the photo (29 Dec 2026)
+
+The garment picture is drawn from its photo, but the "fits / too small" verdict comes from the size chart, which was
+estimated by AI. They disagreed (hem up to 14 cm). `js/core/chartCalibration.js` fixes this at load time (nothing is saved):
+the reference size's chart **length** is replaced by the length read from the image itself (collar to the lowest pixel in the
+centre columns); other sizes keep their difference. Saved hem anchors are not trusted for this (one sweater had them on the cuffs).
+Also: the hem target of the test metric counts from the shoulder-joint line (chart length minus collar rise), the expected
+shoulder comes from the photo anchors, the collar centre is measured between the collar's two ends, and the garment width
+below the armpit follows the avatar body (never narrower, at most +12 %). The avatar's own T-shirt is hidden within 8 cm of the garment.
+Check with `tests/tryon-grid.html` (hem error went from 10-15 cm to under 1 cm on 6 avatars x 2 garments).
+Known open: sleeve gap ~5.5 cm on the pink sweater (probably its wide sleeve design), best-size label "XL too big" on the plus avatar,
+short-sleeve cuff anchors.
+Cleanup (29 Dec 2026): the old non-template "warp" drawing path (~420 lines of `dressing.js`) was removed, every garment is drawn by the
+template fit. The optional MLS mode (`?fit=mls`, off by default, tested in `tests/mlsWarp.test.mjs`) was kept.
+Size verdict: the shoulder zone no longer penalises looseness on an `estimated` chart (its shoulder is a guess; 46-57 cm vs 32-44 cm on the photo),
+and the waist zone is skipped when the size chart is `estimated` (the waist of such a chart is guessed from the chest).
+
+## Body measurements: trained model (29 Dec 2026)
+
+The two-photo measurement now uses a ridge regression trained on the public BodyM dataset (silhouettes + height + weight + gender -> tape
+measurements) instead of the ellipse formula. On BodyM test people the mean error is about 2.2-3.8 cm for chest/waist/hip and 0.8 cm
+for the shoulders (the ellipse formula: 6-11 cm). It is NOT yet checked on real phone photos: do that with `tests/body-benchmark.html`.
+Pipeline (Python, `.venv-ml` with numpy + pillow; data in `data/bodym/`, not in git):
+`tools/bodym/extract.py` -> `fit.py` -> `export_js.py` (writes `js/core/bodyModelData.js`); `make_fixture.py` + `tests/bodyModel.test.mjs`
+check that the browser code gives the same numbers as Python. BodyM: https://github.com/amazon-science/body-measurement (see its license).
 
 ## Body measurements from two photos (first version)
 

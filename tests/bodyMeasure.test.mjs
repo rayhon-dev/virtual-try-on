@@ -96,6 +96,15 @@ test('whole body in frame: cut-off feet, hidden ankles and a person touching the
   assert.ok(validatePair({ front: touching, side: sideView(), heightCm: 180 }).errors.some((e) => /touch the edge/.test(e)));
 });
 
+test('side view: the hidden far side (low visibility) is fine, but both ankles hidden is refused', () => {
+  const lm = landmarks({ spanPx: 15 });
+  lm[24].visibility = 0.1; lm[26 + 2].visibility = 0.1; lm[12].visibility = 0.1;        // right hip, right ankle, right shoulder hidden
+  const ok = validatePair({ front: frontView(), side: { landmarks: lm, mask: makeMask(sideDepth, 300) }, heightCm: 180 });
+  assert.ok(!ok.errors.some((e) => /whole body/.test(e)), ok.errors.join('|'));
+  lm[27].visibility = 0.1;                                                              // both ankles now hidden
+  assert.ok(validatePair({ front: frontView(), side: { landmarks: lm, mask: makeMask(sideDepth, 300) }, heightCm: 180 }).errors.some((e) => /whole body/.test(e)));
+});
+
 test('allowEdgeTouch turns the edge error into a warning', () => {
   const tall = (y) => (y >= 0 && y < H ? 30 : 0);
   const touching = { landmarks: landmarks({ spanPx: 150 }), mask: makeMask(tall, 300) };
@@ -140,6 +149,19 @@ test('contrast check and the MediaPipe mask adapter', () => {
   assert.equal(maskContrast(new Uint8ClampedArray(16), { data: new Uint8Array(4).fill(1), width: 2, height: 2 }), 0);
   const m = maskFromFloat(new Float32Array([0.1, 0.6, 0.5, 0.49]), 2, 2);
   assert.deepEqual([...m.data], [0, 1, 1, 0]);
+});
+
+test('trained model path: needs weight and gender, then returns chest/waist/hip/shoulder from the silhouettes', () => {
+  const base = { front: frontView(), side: sideView(), heightCm: 180 };
+  assert.ok(measureBody({ ...base, weightKg: 0, gender: 'female' }).errors.some((e) => /weight/.test(e)));
+  assert.ok(measureBody({ ...base, weightKg: 70 }).errors.some((e) => /gender/.test(e)));
+  const r = measureBody({ ...base, weightKg: 70, gender: 'male' });
+  assert.equal(r.errors.length, 0);
+  for (const k of ['chest', 'waist', 'hip', 'shoulder']) assert.ok(r.measurements[k] > 30 && r.measurements[k] < 200, `${k}: ${r.measurements[k]}`);
+  assert.ok(Object.values(r.confidence).every((c) => c !== 'high'));
+  // heavier with the same silhouette -> not smaller (weight is used)
+  const heavy = measureBody({ ...base, weightKg: 110, gender: 'male' });
+  assert.notEqual(heavy.measurements.waist, r.measurements.waist);
 });
 
 console.log(`${passed} tests passed`);

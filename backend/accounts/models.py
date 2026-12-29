@@ -13,23 +13,15 @@ def avatar_path(instance, filename):
 
 
 class Profile(models.Model):
-    """What the dressing room needs about one user: height, body measurements and the ready avatar picture.
-
-    The user's ORIGINAL photos are never stored here: the avatar is made by hand in the Gemini chat and uploaded
-    ready, and body measurements are computed in the browser from photos that are deleted right after.
-    """
 
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='profile')
     GENDERS = [('male', 'male'), ('female', 'female')]
 
     gender = models.CharField(max_length=10, choices=GENDERS, blank=True, default='')
     height_cm = models.FloatField(null=True, blank=True)
-    # {"chest": 92, "waist": 76, "hip": 98, "shoulder": 40, ...} in cm (same keys as js/core/storage.js; height is in height_cm)
     measurements = models.JSONField(default=dict, blank=True)
-    # Where the numbers came from: {"source": "manual" | "photo", "confidence": {"chest": "medium", ...}, "updatedAt": iso}
     measurements_meta = models.JSONField(default=dict, blank=True)
     avatar = models.ImageField(upload_to=avatar_path, storage=private_storage, null=True, blank=True)
-    # What the browser computed from the avatar (pose landmarks, pxPerCm, body outline...): saved so it need not be recomputed.
     avatar_meta = models.JSONField(default=dict, blank=True)
     avatar_updated_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

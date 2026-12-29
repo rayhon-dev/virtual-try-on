@@ -64,7 +64,7 @@ only the numbers are kept (this browser's localStorage) and can be exported as J
 import { FilesetResolver, PoseLandmarker } from '../lib/mediapipe/vision_bundle.mjs';
 import { measureBody, eraseArms, maskFromFloat, maskContrast, CONFIG } from '../js/core/bodyMeasure.js';
 
-const KEY = 'fitcheck.bodybench.v1', METHOD = 'ellipse-v2-armcut', KEYS = ['shoulder', 'chest', 'waist', 'hip'];
+const KEY = 'fitcheck.bodybench.v1', METHOD = 'ellipse-v2-armcut', METHOD_MODEL = 'bodym-ridge-v1', KEYS = ['shoulder', 'chest', 'waist', 'hip'];
 const $ = (id) => document.getElementById(id);
 const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; } };
 const save = (rows) => localStorage.setItem(KEY, JSON.stringify(rows));
@@ -113,7 +113,7 @@ function render() {
   const stat = Object.fromEntries(KEYS.map((k) => [k, { sum: 0, n: 0, bias: 0 }]));
   let html = `<table><tr><th>person</th><th>clothes</th>${KEYS.map((k) => `<th>${k}<br>pred / tape / err</th>`).join('')}</tr>`;
   for (const r of rows) {
-    html += `<tr><td>${r.label || '-'} (${r.gender[0]}, ${r.heightCm} cm${r.weightKg ? ', ' + r.weightKg + ' kg' : ''})</td><td>${r.clothes}</td>`;
+    html += `<tr><td>${r.label || '-'} (${r.gender[0]}, ${r.heightCm} cm${r.weightKg ? ', ' + r.weightKg + ' kg' : ''})</td><td>${r.clothes}<br><span class="muted">${r.method}</span></td>`;
     for (const k of KEYS) {
       const p = r.predicted[k], t = r.tape[k];
       if (p == null || t == null) { html += `<td>${p ?? '-'} / ${t ?? '-'}</td>`; continue; }
@@ -123,7 +123,7 @@ function render() {
     html += '</tr>';
   }
   html += `<tr><th>mean |error|</th><td></td>${KEYS.map((k) => `<th>${stat[k].n ? (stat[k].sum / stat[k].n).toFixed(1) + ' cm' : '-'}<br><span class="muted">bias ${stat[k].n ? (stat[k].bias / stat[k].n).toFixed(1) : '-'}</span></th>`).join('')}</tr></table>`;
-  $('out').innerHTML = html + `<p class="muted">${rows.length} people, method ${METHOD}. Green: within 2 cm, red: more than 4 cm off. Bias &gt; 0: the method measures too large.</p>`;
+  $('out').innerHTML = html + `<p class="muted">${rows.length} people, methods: ${[...new Set(rows.map((r) => r.method))].join(', ')}. Green: within 2 cm, red: more than 4 cm off. Bias &gt; 0: the method measures too large.</p>`;
 }
 
 $('run').onclick = async () => {
@@ -136,14 +136,21 @@ $('run').onclick = async () => {
     const allowEdgeTouch = $('allow-edge').checked;
     const r = measureBody({ front: fv, side: sv, heightCm, allowEdgeTouch });
     if (r.errors.length) return say('Refused:\n- ' + r.errors.join('\n- '));
+    // Same photos with the trained model (needs weight + gender): added as a second row so both methods sit side by side.
+    const weightKg = parseFloat($('weight').value) || null;
+    const rm = weightKg ? measureBody({ front: fv, side: sv, heightCm, allowEdgeTouch, weightKg, gender: $('gender').value }) : null;
     const tape = {}; for (const k of KEYS) { const v = parseFloat($('t-' + k).value); if (v > 0) tape[k] = v; }
     const rows = load();
     rows.push({
       method: METHOD, at: new Date().toISOString(), label: $('label').value.trim(), gender: $('gender').value, heightCm,
       weightKg: parseFloat($('weight').value) || null, clothes: $('clothes').value + (allowEdgeTouch && r.warnings.some((w) => /touch the edge/.test(w)) ? ' (edge)' : ''), files: [front.name, side.name],
       predicted: r.measurements, confidence: r.confidence, tape, warnings: r.warnings,
-      contrast: [Math.round(fv.contrast), Math.round(sv.contrast)], details: r.details, config: JSON.parse(JSON.stringify(CONFIG)),
+      contrast: [Math.round(fv.contrast), Math.round(sv.contrast)], details: { levels: r.details.levels, pxPerCm: r.details.pxPerCm },   // NOT the mask: it is huge and fills the 5 MB storage
+      config: JSON.parse(JSON.stringify(CONFIG)),
     });
+    if (rm && !rm.errors.length) {
+      rows.push({ ...rows[rows.length - 1], method: METHOD_MODEL, predicted: rm.measurements, confidence: rm.confidence, warnings: rm.warnings, details: { model: true, widths: rm.details.widths, depths: rm.details.depths } });
+    }
     save(rows); render(); drawDebug([fv, sv], r.details);
     say('Added. ' + r.warnings.filter((w) => !/Tight clothes/.test(w)).join(' '));
   } catch (e) { say('Error: ' + e.message); }

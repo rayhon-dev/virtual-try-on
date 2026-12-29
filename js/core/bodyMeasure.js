@@ -14,6 +14,8 @@
  * comparing with a tape measure.
  */
 
+import { rowProfile, predictFromProfiles, modelTestError, WEIGHT_RANGE_KG } from './bodyModel.js';
+
 export const CONFIG = {
   // Where on the torso each level lies, as a fraction of (hip landmark y - shoulder landmark y) below the shoulders.
   levels: { chest: 0.22, waist: 0.65, hip: 1.1 },
@@ -97,6 +99,9 @@ function sampleWidth(mask, yPx, cxPx, bodyPx) {
 
 const mid = (lm, a, b) => ({ x: (lm[a].x + lm[b].x) / 2, y: (lm[a].y + lm[b].y) / 2 });
 const visible = (lm, idx) => idx.every((i) => lm[i] && (lm[i].visibility ?? 1) >= CONFIG.minVisibility);
+// Side view: the far side of the body is hidden behind the near side, so its landmarks have low visibility.
+// Of each left/right pair one visible landmark is enough (the other one is still estimated at the right place).
+const visibleOnePerPair = (lm, pairs) => pairs.every(([a, b]) => [a, b].some((i) => lm[i] && (lm[i].visibility ?? 1) >= CONFIG.minVisibility));
 
 /** Copy of the mask without the arms: a band of armRadiusCm around shoulder->elbow->wrist (both sides). */
 export function eraseArms(mask, lm, pxPerCm) {
@@ -155,7 +160,10 @@ export function validatePair({ front, side, heightCm, allowEdgeTouch = false }) 
   const seen = {};
   for (const [name, view] of [['front', front], ['side', side]]) {
     const lm = view.landmarks;
-    if (!lm || lm.length < 33 || !visible(lm, [LM.nose, LM.lShoulder, LM.rShoulder, LM.lHip, LM.rHip, LM.lAnkle, LM.rAnkle])) {
+    const wholeBody = lm && lm.length >= 33 && (name === 'side'
+      ? visible(lm, [LM.nose]) && visibleOnePerPair(lm, [[LM.lShoulder, LM.rShoulder], [LM.lHip, LM.rHip], [LM.lAnkle, LM.rAnkle]])
+      : visible(lm, [LM.nose, LM.lShoulder, LM.rShoulder, LM.lHip, LM.rHip, LM.lAnkle, LM.rAnkle]));
+    if (!wholeBody) {
       errors.push(`The ${name} photo must show the whole body, head to feet, in one piece.`);
       continue;
     }
@@ -199,11 +207,16 @@ export function maskContrast(rgba, mask) {
  * The measurement. Returns { measurements: {shoulder, chest, waist, hip} (cm, 0.5 steps; a key is missing when it
  * could not be measured), confidence: {key: 'low'|'medium'|'high'}, warnings: [...], errors: [...] }.
  */
-export function measureBody({ front, side, heightCm, allowEdgeTouch = false }) {
+export function measureBody({ front, side, heightCm, allowEdgeTouch = false, weightKg, gender }) {
+  // With weight + gender the trained model is used (silhouette widths/depths -> measurements, see bodyModel.js).
+  // Without them the first version (ellipse formula) runs; it is kept for the benchmark page only.
+  const useModel = weightKg != null || gender != null;
   // allowEdgeTouch: for experiments with photos that cannot be retaken. The height ruler is then too short, so numbers come out a little too large.
   const check = validatePair({ front, side, heightCm, allowEdgeTouch });
   const warnings = [...check.warnings];
   if (check.errors.length) return { measurements: {}, confidence: {}, warnings, errors: check.errors };
+
+  if (useModel) return measureWithModel({ front, side, heightCm, weightKg, gender, warnings });
 
   const ff = viewFacts(front, heightCm), fs = viewFacts(side, heightCm);
   const frontMask = CONFIG.eraseArms ? eraseArms(front.mask, front.landmarks, ff.pxPerCm) : front.mask;
@@ -241,4 +254,44 @@ export function maskFromFloat(float32, width, height, threshold = 0.5) {
   const data = new Uint8Array(width * height);
   for (let i = 0; i < data.length; i++) data[i] = float32[i] >= threshold ? 1 : 0;
   return { data, width, height };
+}
+
+/** The trained model: widths (front, arms cut out) and depths (side) at fixed rows of the body + height + weight + gender. */
+function measureWithModel({ front, side, heightCm, weightKg, gender, warnings }) {
+  const [wMin, wMax] = WEIGHT_RANGE_KG;
+  const errors = [];
+  if (!(weightKg >= wMin && weightKg <= wMax)) errors.push(`Enter your weight (${wMin}-${wMax} kg) first: the measurement uses it.`);
+  if (gender !== 'female' && gender !== 'male') errors.push('Choose your gender first: the measurement uses it.');
+  if (errors.length) return { measurements: {}, confidence: {}, warnings, errors };
+
+  const ff = viewFacts(front, heightCm);
+  const frontMask = CONFIG.eraseArms ? eraseArms(front.mask, front.landmarks, ff.pxPerCm) : front.mask;
+  const widths = rowProfile(frontMask, heightCm), depths = rowProfile(side.mask, heightCm);
+  if (!widths || !depths) return { measurements: {}, confidence: {}, warnings, errors: ['Could not outline the body in a photo.'] };
+  const raw = predictFromProfiles({ gender, heightCm, weightKg, widths, depths });
+  const measurements = {}, confidence = {};
+  for (const [key, value] of Object.entries(raw)) { measurements[key] = round05(value); confidence[key] = 'medium'; }
+  // Shoulder: the model reads the outline at shoulder height, but the arm cut-out also removes the outer shoulder edge when the arms
+  // hang beside the body (first real test: 30 cm instead of 38). The joint span x 1.3 was within 1-2 cm, so that is used.
+  measurements.shoulder = round05((ff.jointSpan / ff.pxPerCm) * CONFIG.shoulderFromJoints);
+  // Arm and torso length are not predicted by the trained model; they come from the front-photo landmarks (joint centres):
+  //  - arm: shoulder -> elbow -> wrist, blended with the typical 0.35 x height (a tape measures from the bony shoulder tip to the wrist
+  //    bone, joint centres alone give ~7 cm too little; same formula the avatar-photo estimator used, checked on one real person only)
+  //  - torso: shoulder midpoint -> hip midpoint (+4 cm: the tape ends at the widest part of the hips, below the hip joint)
+  try {
+    const lm = front.landmarks, W = front.mask.width, H = front.mask.height;
+    const P = (i) => ({ x: lm[i].x * W, y: lm[i].y * H });
+    const ok = (i) => lm[i] && (lm[i].visibility ?? 1) >= CONFIG.minVisibility;
+    const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+    if ([11, 13, 15, 12, 14, 16].every(ok)) {
+      const armPx = (d(P(11), P(13)) + d(P(13), P(15)) + d(P(12), P(14)) + d(P(14), P(16))) / 2;
+      measurements.armLength = round05(0.5 * (armPx / ff.pxPerCm + 5) + 0.5 * (0.35 * heightCm));
+      confidence.armLength = 'low';
+    }
+    measurements.torsoLength = round05(ff.torso / ff.pxPerCm + 4);
+    confidence.torsoLength = 'low';
+  } catch (_) { /* leave them empty: the user types them */ }
+  const err = modelTestError(gender);
+  warnings.push(`Typical error on the public test people: about ${Math.round(err.chest)}-${Math.round(Math.max(err.waist, err.chest))} cm for chest and waist, ${Math.round(err.hip)} cm for hips. On our own photos waist and hip were off by up to 6-7 cm (slimmer people come out wider, fuller people narrower), so please check the values with a tape measure. Arm and torso length are rough.`);
+  return { measurements, confidence, warnings, errors: [], details: { frontMask, widths, depths, model: true } };
 }

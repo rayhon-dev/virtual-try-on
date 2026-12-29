@@ -159,6 +159,14 @@
           }
         };
         window.addEventListener('message', onMsg);
+        // No answer in 90 s: say so (instead of waiting forever) and go on with the next avatar.
+        const timer = setTimeout(() => {
+          garmentIds.forEach((id) => fillCell(avatar.id, fitMode, { garment: id, error: 'No answer from the page in 90 s (open the browser console: F12)' }));
+          window.removeEventListener('message', onMsg); frame.remove(); resolve();
+        }, 90000);
+        const clear = () => clearTimeout(timer);
+        frame.addEventListener('load', () => { $('#status').textContent += ' (page loaded, rendering…)'; });
+        const origResolve = resolve; resolve = () => { clear(); origResolve(); };
         frame.src = '../' + (new URLSearchParams(location.search).get('page') || 'dressing.html') + '?' + p.toString(); // ?page=dressing.prev.html compares an older copy
         $('#frames').appendChild(frame);
       });
