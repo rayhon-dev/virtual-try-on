@@ -1,0 +1,944 @@
+{
+ "garments": [
+  {
+   "id": "pink-knit-crewneck-sweater",
+   "name": "Pink knit crewneck sweater",
+   "category": "tops",
+   "type": "sweater",
+   "gender": "female",
+   "designFit": "oversized",
+   "stretch": 0.1,
+   "sleeveType": "long",
+   "sleeveStyle": "drop",
+   "lengthStyle": "regular",
+   "belted": false,
+   "color": "#e5b8bc",
+   "sizeChart": "estimated",
+   "renderMode": "template",
+   "refSize": "M",
+   "mannequinTorsoCm": 46,
+   "refPose": {
+    "width": 864,
+    "height": 1156,
+    "rawRefWidth": 864,
+    "rawRefHeight": 1156,
+    "l11": {
+     "x": 526.9,
+     "y": 284.2
+    },
+    "l12": {
+     "x": 342.4,
+     "y": 289.7
+    },
+    "l13": {
+     "x": 551.5,
+     "y": 443.5
+    },
+    "l14": {
+     "x": 315.1,
+     "y": 450.6
+    },
+    "l15": {
+     "x": 551.3,
+     "y": 579.4
+    },
+    "l16": {
+     "x": 313.5,
+     "y": 585
+    },
+    "l23": {
+     "x": 486.7,
+     "y": 574.8
+    },
+    "l24": {
+     "x": 383.3,
+     "y": 578.5
+    },
+    "rawL11": {
+     "x": 526.9,
+     "y": 284.2
+    },
+    "rawL12": {
+     "x": 342.4,
+     "y": 289.7
+    },
+    "rawL13": {
+     "x": 551.5,
+     "y": 443.5
+    },
+    "rawL14": {
+     "x": 315.1,
+     "y": 450.6
+    },
+    "rawL15": {
+     "x": 551.3,
+     "y": 579.4
+    },
+    "rawL16": {
+     "x": 313.5,
+     "y": 585
+    },
+    "rawL23": {
+     "x": 486.7,
+     "y": 574.8
+    },
+    "rawL24": {
+     "x": 383.3,
+     "y": 578.5
+    }
+   },
+   "refPoseGhost": {
+    "width": 864,
+    "height": 1156,
+    "l11": {
+     "x": 526.9,
+     "y": 284.2
+    },
+    "l12": {
+     "x": 342.4,
+     "y": 289.7
+    },
+    "l13": {
+     "x": 551.5,
+     "y": 443.5
+    },
+    "l14": {
+     "x": 315.1,
+     "y": 450.6
+    },
+    "l15": {
+     "x": 551.3,
+     "y": 579.4
+    },
+    "l16": {
+     "x": 313.5,
+     "y": 585
+    },
+    "l23": {
+     "x": 486.7,
+     "y": 574.8
+    },
+    "l24": {
+     "x": 383.3,
+     "y": 578.5
+    }
+   },
+   "ghostToRef": {
+    "scale": 1,
+    "dx": 0,
+    "dy": 0
+   },
+   "neckFront": {
+    "x": 435,
+    "y": 370
+   },
+   "neckFrontRaw": {
+    "x": 435,
+    "y": 370
+   },
+   "cutFromWorn": true,
+   "mannequinLegs": "green",
+   "garmentIsWhite": false,
+   "neckline": "crew",
+   "anchors": {
+    "collarL": [
+     393,
+     240
+    ],
+    "collarR": [
+     475,
+     238
+    ],
+    "shoulderL": [
+     337,
+     274
+    ],
+    "shoulderR": [
+     539,
+     272
+    ],
+    "armpitL": [
+     343,
+     372
+    ],
+    "armpitR": [
+     520,
+     370
+    ],
+    "hemL": [
+     343,
+     567
+    ],
+    "hemR": [
+     529,
+     567
+    ],
+    "cuffOuterL": [
+     302,
+     627
+    ],
+    "cuffInnerL": [
+     345,
+     614
+    ],
+    "cuffOuterR": [
+     566,
+     634
+    ],
+    "cuffInnerR": [
+     520,
+     620
+    ]
+   },
+   "sizes": {
+    "S": {
+     "chest": 112,
+     "waist": 108,
+     "shoulder": 45,
+     "sleeve": 56,
+     "length": 56,
+     "hem": 92
+    },
+    "M": {
+     "chest": 118,
+     "waist": 114,
+     "shoulder": 46.5,
+     "sleeve": 57,
+     "length": 58,
+     "hem": 98
+    },
+    "L": {
+     "chest": 124,
+     "waist": 120,
+     "shoulder": 48,
+     "sleeve": 58,
+     "length": 60,
+     "hem": 104
+    },
+    "XL": {
+     "chest": 130,
+     "waist": 126,
+     "shoulder": 49.5,
+     "sleeve": 59,
+     "length": 62,
+     "hem": 110
+    },
+    "XXL": {
+     "chest": 136,
+     "waist": 132,
+     "shoulder": 51,
+     "sleeve": 60,
+     "length": 64,
+     "hem": 116
+    }
+   },
+   "sizeOrder": [
+    "S",
+    "M",
+    "L",
+    "XL",
+    "XXL"
+   ],
+   "image": "backend/seed/images/pink-knit-crewneck-sweater.png"
+  },
+  {
+   "id": "black-cotton-short-sleeve-t-shirt",
+   "name": "Black cotton short-sleeve t-shirt",
+   "category": "tops",
+   "type": "t-shirt",
+   "gender": "female",
+   "designFit": "regular",
+   "stretch": 0.05,
+   "sleeveType": "short",
+   "sleeveStyle": "set-in",
+   "lengthStyle": "regular",
+   "belted": false,
+   "color": "#1a1a1a",
+   "sizeChart": "estimated",
+   "renderMode": "template",
+   "refSize": "M",
+   "mannequinTorsoCm": 46,
+   "refPose": {
+    "width": 864,
+    "height": 1156,
+    "rawRefWidth": 864,
+    "rawRefHeight": 1156,
+    "l11": {
+     "x": 526.9,
+     "y": 293
+    },
+    "l12": {
+     "x": 345.3,
+     "y": 293.9
+    },
+    "l13": {
+     "x": 541.9,
+     "y": 455.2
+    },
+    "l14": {
+     "x": 324.5,
+     "y": 451.5
+    },
+    "l15": {
+     "x": 540.9,
+     "y": 594.4
+    },
+    "l16": {
+     "x": 322,
+     "y": 591.6
+    },
+    "l23": {
+     "x": 484.8,
+     "y": 578.2
+    },
+    "l24": {
+     "x": 384.8,
+     "y": 578.6
+    },
+    "rawL11": {
+     "x": 526.9,
+     "y": 293
+    },
+    "rawL12": {
+     "x": 345.3,
+     "y": 293.9
+    },
+    "rawL13": {
+     "x": 541.9,
+     "y": 455.2
+    },
+    "rawL14": {
+     "x": 324.5,
+     "y": 451.5
+    },
+    "rawL15": {
+     "x": 540.9,
+     "y": 594.4
+    },
+    "rawL16": {
+     "x": 322,
+     "y": 591.6
+    },
+    "rawL23": {
+     "x": 484.8,
+     "y": 578.2
+    },
+    "rawL24": {
+     "x": 384.8,
+     "y": 578.6
+    }
+   },
+   "refPoseGhost": {
+    "width": 864,
+    "height": 1156,
+    "l11": {
+     "x": 526.9,
+     "y": 293
+    },
+    "l12": {
+     "x": 345.3,
+     "y": 293.9
+    },
+    "l13": {
+     "x": 541.9,
+     "y": 455.2
+    },
+    "l14": {
+     "x": 324.5,
+     "y": 451.5
+    },
+    "l15": {
+     "x": 540.9,
+     "y": 594.4
+    },
+    "l16": {
+     "x": 322,
+     "y": 591.6
+    },
+    "l23": {
+     "x": 484.8,
+     "y": 578.2
+    },
+    "l24": {
+     "x": 384.8,
+     "y": 578.6
+    }
+   },
+   "ghostToRef": {
+    "scale": 1,
+    "dx": 0,
+    "dy": 0
+   },
+   "neckFront": {
+    "x": 436,
+    "y": 268
+   },
+   "neckFrontRaw": {
+    "x": 436,
+    "y": 268
+   },
+   "cutFromWorn": true,
+   "mannequinLegs": "green",
+   "garmentIsWhite": false,
+   "neckline": "crew",
+   "anchors": {
+    "collarL": [
+     395,
+     242
+    ],
+    "collarR": [
+     477,
+     243
+    ],
+    "shoulderL": [
+     319,
+     293
+    ],
+    "shoulderR": [
+     553,
+     293
+    ],
+    "armpitL": [
+     359,
+     391
+    ],
+    "armpitR": [
+     513,
+     390
+    ],
+    "hemL": [
+     337,
+     599
+    ],
+    "hemR": [
+     527,
+     599
+    ],
+    "cuffOuterL": [
+     322,
+     592
+    ],
+    "cuffInnerL": [
+     386,
+     593
+    ],
+    "cuffOuterR": [
+     541,
+     594
+    ],
+    "cuffInnerR": [
+     477,
+     594
+    ]
+   },
+   "sizes": {
+    "S": {
+     "chest": 86,
+     "waist": 80,
+     "shoulder": 37.5,
+     "sleeve": 0,
+     "length": 58,
+     "hem": 86
+    },
+    "M": {
+     "chest": 92,
+     "waist": 86,
+     "shoulder": 39,
+     "sleeve": 0,
+     "length": 60,
+     "hem": 92
+    },
+    "L": {
+     "chest": 98,
+     "waist": 92,
+     "shoulder": 40.5,
+     "sleeve": 0,
+     "length": 62,
+     "hem": 98
+    },
+    "XL": {
+     "chest": 104,
+     "waist": 98,
+     "shoulder": 42,
+     "sleeve": 0,
+     "length": 64,
+     "hem": 104
+    },
+    "XXL": {
+     "chest": 110,
+     "waist": 104,
+     "shoulder": 43.5,
+     "sleeve": 0,
+     "length": 66,
+     "hem": 110
+    }
+   },
+   "sizeOrder": [
+    "S",
+    "M",
+    "L",
+    "XL",
+    "XXL"
+   ],
+   "image": "backend/seed/images/black-cotton-short-sleeve-t-shirt.png"
+  },
+  {
+   "id": "black-puffer-jacket",
+   "name": "Black Puffer Jacket",
+   "category": "outerwear",
+   "type": "jacket",
+   "gender": "male",
+   "designFit": "regular",
+   "stretch": 0.02,
+   "sleeveType": "long",
+   "sleeveStyle": "drop",
+   "lengthStyle": "regular",
+   "belted": false,
+   "color": "#1a1a1a",
+   "sizeChart": "official",
+   "renderMode": "template",
+   "refSize": "M",
+   "mannequinTorsoCm": 50,
+   "refPose": {
+    "width": 864,
+    "height": 1156,
+    "rawRefWidth": 864,
+    "rawRefHeight": 1156,
+    "l11": {
+     "x": 539.4,
+     "y": 298
+    },
+    "l12": {
+     "x": 339.7,
+     "y": 298.1
+    },
+    "l13": {
+     "x": 567.1,
+     "y": 455.4
+    },
+    "l14": {
+     "x": 304.4,
+     "y": 454.5
+    },
+    "l15": {
+     "x": 558.5,
+     "y": 591.4
+    },
+    "l16": {
+     "x": 316,
+     "y": 596.4
+    },
+    "l23": {
+     "x": 483.4,
+     "y": 596.5
+    },
+    "l24": {
+     "x": 377.2,
+     "y": 597.4
+    },
+    "rawL11": {
+     "x": 539.4,
+     "y": 298
+    },
+    "rawL12": {
+     "x": 339.7,
+     "y": 298.1
+    },
+    "rawL13": {
+     "x": 567.1,
+     "y": 455.4
+    },
+    "rawL14": {
+     "x": 304.4,
+     "y": 454.5
+    },
+    "rawL15": {
+     "x": 558.5,
+     "y": 591.4
+    },
+    "rawL16": {
+     "x": 316,
+     "y": 596.4
+    },
+    "rawL23": {
+     "x": 483.4,
+     "y": 596.5
+    },
+    "rawL24": {
+     "x": 377.2,
+     "y": 597.4
+    }
+   },
+   "refPoseGhost": {
+    "width": 864,
+    "height": 1156,
+    "l11": {
+     "x": 539.4,
+     "y": 298
+    },
+    "l12": {
+     "x": 339.7,
+     "y": 298.1
+    },
+    "l13": {
+     "x": 567.1,
+     "y": 455.4
+    },
+    "l14": {
+     "x": 304.4,
+     "y": 454.5
+    },
+    "l15": {
+     "x": 558.5,
+     "y": 591.4
+    },
+    "l16": {
+     "x": 316,
+     "y": 596.4
+    },
+    "l23": {
+     "x": 483.4,
+     "y": 596.5
+    },
+    "l24": {
+     "x": 377.2,
+     "y": 597.4
+    }
+   },
+   "ghostToRef": {
+    "scale": 1,
+    "dx": 0,
+    "dy": 0
+   },
+   "neckFront": {
+    "x": 440,
+    "y": 232
+   },
+   "neckFrontRaw": {
+    "x": 440,
+    "y": 232
+   },
+   "cutFromWorn": true,
+   "mannequinLegs": "green",
+   "garmentIsWhite": false,
+   "neckline": "closed",
+   "anchors": {
+    "collarL": [
+     393,
+     229
+    ],
+    "collarR": [
+     477,
+     226
+    ],
+    "shoulderL": [
+     308,
+     308
+    ],
+    "shoulderR": [
+     571,
+     306
+    ],
+    "armpitL": [
+     335,
+     384
+    ],
+    "armpitR": [
+     534,
+     384
+    ],
+    "hemL": [
+     341,
+     606
+    ],
+    "hemR": [
+     530,
+     606
+    ],
+    "cuffOuterL": [
+     298,
+     607
+    ],
+    "cuffInnerL": [
+     340,
+     598
+    ],
+    "cuffOuterR": [
+     581,
+     593
+    ],
+    "cuffInnerR": [
+     534,
+     597
+    ]
+   },
+   "sizes": {
+    "S": {
+     "chest": 114,
+     "waist": 112,
+     "shoulder": 55,
+     "sleeve": 62,
+     "length": 66,
+     "hem": 112
+    },
+    "M": {
+     "chest": 122,
+     "waist": 120,
+     "shoulder": 57,
+     "sleeve": 64,
+     "length": 69,
+     "hem": 120
+    },
+    "L": {
+     "chest": 130,
+     "waist": 128,
+     "shoulder": 59,
+     "sleeve": 66,
+     "length": 71.5,
+     "hem": 128
+    },
+    "XL": {
+     "chest": 140,
+     "waist": 138,
+     "shoulder": 61,
+     "sleeve": 68,
+     "length": 74,
+     "hem": 138
+    }
+   },
+   "image": "backend/seed/images/black-puffer-jacket.png"
+  },
+  {
+   "id": "navy-blue-crew-neck-sweatshirt",
+   "name": "Navy blue crew neck sweatshirt",
+   "category": "tops",
+   "type": "sweater",
+   "gender": "male",
+   "designFit": "oversized",
+   "stretch": 0.08,
+   "sleeveType": "long",
+   "sleeveStyle": "set-in",
+   "lengthStyle": "regular",
+   "belted": false,
+   "color": "#1b263b",
+   "sizeChart": "estimated",
+   "renderMode": "template",
+   "refSize": "L-XL",
+   "mannequinTorsoCm": 50,
+   "refPose": {
+    "width": 864,
+    "height": 1156,
+    "rawRefWidth": 864,
+    "rawRefHeight": 1156,
+    "l11": {
+     "x": 536.4,
+     "y": 294.8
+    },
+    "l12": {
+     "x": 339.5,
+     "y": 300.6
+    },
+    "l13": {
+     "x": 553.6,
+     "y": 460.9
+    },
+    "l14": {
+     "x": 316.4,
+     "y": 456.9
+    },
+    "l15": {
+     "x": 550.2,
+     "y": 593.1
+    },
+    "l16": {
+     "x": 317.8,
+     "y": 591.3
+    },
+    "l23": {
+     "x": 490.3,
+     "y": 587.2
+    },
+    "l24": {
+     "x": 384,
+     "y": 588.2
+    },
+    "rawL11": {
+     "x": 536.4,
+     "y": 294.8
+    },
+    "rawL12": {
+     "x": 339.5,
+     "y": 300.6
+    },
+    "rawL13": {
+     "x": 553.6,
+     "y": 460.9
+    },
+    "rawL14": {
+     "x": 316.4,
+     "y": 456.9
+    },
+    "rawL15": {
+     "x": 550.2,
+     "y": 593.1
+    },
+    "rawL16": {
+     "x": 317.8,
+     "y": 591.3
+    },
+    "rawL23": {
+     "x": 490.3,
+     "y": 587.2
+    },
+    "rawL24": {
+     "x": 384,
+     "y": 588.2
+    }
+   },
+   "refPoseGhost": {
+    "width": 864,
+    "height": 1156,
+    "l11": {
+     "x": 536.4,
+     "y": 294.8
+    },
+    "l12": {
+     "x": 339.5,
+     "y": 300.6
+    },
+    "l13": {
+     "x": 553.6,
+     "y": 460.9
+    },
+    "l14": {
+     "x": 316.4,
+     "y": 456.9
+    },
+    "l15": {
+     "x": 550.2,
+     "y": 593.1
+    },
+    "l16": {
+     "x": 317.8,
+     "y": 591.3
+    },
+    "l23": {
+     "x": 490.3,
+     "y": 587.2
+    },
+    "l24": {
+     "x": 384,
+     "y": 588.2
+    }
+   },
+   "ghostToRef": {
+    "scale": 1,
+    "dx": 0,
+    "dy": 0
+   },
+   "neckFront": {
+    "x": 438,
+    "y": 264
+   },
+   "neckFrontRaw": {
+    "x": 438,
+    "y": 264
+   },
+   "cutFromWorn": true,
+   "mannequinLegs": "green",
+   "garmentIsWhite": false,
+   "neckline": "crew",
+   "anchors": {
+    "collarL": [
+     394,
+     240
+    ],
+    "collarR": [
+     480,
+     238
+    ],
+    "shoulderL": [
+     307,
+     301
+    ],
+    "shoulderR": [
+     563,
+     295
+    ],
+    "armpitL": [
+     354,
+     399
+    ],
+    "armpitR": [
+     522,
+     393
+    ],
+    "hemL": [
+     330,
+     631
+    ],
+    "hemR": [
+     546,
+     631
+    ],
+    "cuffOuterL": [
+     301,
+     591
+    ],
+    "cuffInnerL": [
+     387,
+     591
+    ],
+    "cuffOuterR": [
+     566,
+     594
+    ],
+    "cuffInnerR": [
+     481,
+     591
+    ]
+   },
+   "sizes": {
+    "S-M": {
+     "chest": 116,
+     "waist": 112.5,
+     "shoulder": 49.5,
+     "sleeve": 60.5,
+     "length": 65,
+     "hem": 98
+    },
+    "L-XL": {
+     "chest": 126,
+     "waist": 122.5,
+     "shoulder": 52,
+     "sleeve": 62.5,
+     "length": 69,
+     "hem": 108
+    },
+    "XXL": {
+     "chest": 132,
+     "waist": 128.5,
+     "shoulder": 53.5,
+     "sleeve": 64,
+     "length": 72,
+     "hem": 114
+    },
+    "3XL": {
+     "chest": 136,
+     "waist": 132.5,
+     "shoulder": 54.5,
+     "sleeve": 65,
+     "length": 74,
+     "hem": 118
+    }
+   },
+   "sizeOrder": [
+    "S-M",
+    "L-XL",
+    "XXL",
+    "3XL"
+   ],
+   "image": "backend/seed/images/navy-blue-crew-neck-sweatshirt.png"
+  }
+ ]
+}

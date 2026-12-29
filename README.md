@@ -26,6 +26,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env            # edit it yourself; git-ignored
 python manage.py migrate
+python manage.py seed_demo      # 4 demo garments (2 women, 2 men); without it the dressing room is empty
 python manage.py createsuperuser
 python manage.py runserver 8000
 ```
@@ -37,6 +38,9 @@ python manage.py runserver 8000
    **Guests** can pick a demo model, try on the catalogue and switch sizes. **Logged-in users** (register on
    `login.html`) keep their own avatar and measurements in the profile. **Staff** (`createsuperuser`, or tick "staff" in
    `/admin/`) can open `admin.html` to add garments.
+   Garments live in the database (not in git), so a fresh copy starts empty: `seed_demo` loads the demo set from `backend/seed/`
+   (safe to run again). To change the set, on the computer that has the garments: `python manage.py export_catalog <garment-id> ...`
+   (or `--all`) rewrites `backend/seed/`; commit that folder. `backend/seed/` holds only garment records and cut-out pictures, no user data.
 3. Garment AI (categories, size-chart reading) needs a free Gemini key in `backend/.env` (`GEMINI_API_KEY`), see below.
    Without it everything else works, including "Measure from a photo" (no AI).
 4. Tests: `cd backend && python manage.py test` and, from the project folder,

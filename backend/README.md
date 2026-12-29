@@ -58,6 +58,7 @@ Google is never called in tests (`urlopen` is mocked).
 - `accounts/` `Profile` (gender, height, measurements, avatar), auth and profile/avatar endpoints, validators.
 - `garments/` `Garment` (searchable columns + the full browser record in `data`), catalogue API, Gemini proxy (`ai_views.py`),
   `import_catalog` command (loads an old `catalog-export.json`; the browser export page was removed).
+  `export_catalog` writes garments to `backend/seed/` (record + picture), `seed_demo` loads that folder (4 demo garments); both are tested in `garments/tests_seed.py`.
 
 ## Not done yet / for deployment
 
