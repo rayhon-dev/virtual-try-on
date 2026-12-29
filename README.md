@@ -228,7 +228,7 @@ the admin → multiple garments at once → mobile UI → bottoms → shop widge
 
 Garments are added by staff in `admin.html` and saved on the server; every user sees them at once.
 
-## Garment fit: chart agrees with the photo (29 Dec 2026)
+## Garment fit: chart agrees with the photo 
 
 The garment picture is drawn from its photo, but the "fits / too small" verdict comes from the size chart, which was
 estimated by AI. They disagreed (hem up to 14 cm). `js/core/chartCalibration.js` fixes this at load time (nothing is saved):
@@ -251,7 +251,7 @@ template fit. The optional MLS mode (`?fit=mls`, off by default, tested in `test
 Size verdict: the shoulder zone no longer penalises looseness on an `estimated` chart (its shoulder is a guess; 46-57 cm vs 32-44 cm on the photo),
 and the waist zone is skipped when the size chart is `estimated` (the waist of such a chart is guessed from the chest).
 
-## Body measurements: trained model (29 Dec 2026)
+## Body measurements: trained model 
 
 The two-photo measurement uses a ridge regression trained on the public BodyM dataset (silhouettes + height + weight + gender -> tape
 measurements) instead of the ellipse formula (width x depth at one row -> circumference, error 6-11 cm). One small formula per gender and
